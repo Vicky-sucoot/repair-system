@@ -49,6 +49,16 @@
           <div id="alloc-bar" class="alloc-bar" role="img"></div>
           <ul id="alloc-list" class="alloc-list"></ul>
         </div>
+        <div id="upcoming" class="upcoming" hidden>
+          <div class="alloc-head"><span class="chart-title">配息預告</span><span class="hint">依去年同期推估，實際以公司公告為準</span></div>
+          <ul id="upcoming-list" class="upcoming-list"></ul>
+        </div>
+        <details id="yearly" class="yearly" hidden>
+          <summary>年度報表</summary>
+          <div class="table-wrap yearly-wide"><table id="yearly-table" class="yearly-table"></table></div>
+          <ol id="yearly-cards" class="yearly-cards"></ol>
+          <p class="hint">當年損益＝年底資產－年初資產－當年投入；報酬率以「當年損益 ÷（年初資產＋當年投入的一半）」簡易估算，含配息。</p>
+        </details>
         <div id="family-breakdown" class="table-wrap family-breakdown" hidden><table id="family-table" class="family-table"></table></div>
         <figure class="chart-figure">
           <figcaption><span class="chart-title">資產總值與累計投入</span>
@@ -258,6 +268,7 @@
           <label>成交價（<span class="entry-price-unit">NT$</span>）<input name="price" type="number" required inputmode="decimal" min="0.0001" step="any" placeholder="必填"></label>
           <div class="entry-buttons">
             <button type="submit" class="entry-submit">送出</button>
+            <button type="button" class="secondary-button entry-quickfill" title="日期今天、金額同上一筆、成交價帶入最新收盤價">快速帶入</button>
             <button type="button" class="secondary entry-cancel" hidden>取消修改</button>
           </div>
         </div>

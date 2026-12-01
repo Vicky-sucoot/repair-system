@@ -1,7 +1,9 @@
 import { ASSETS, FX_SYMBOL, MARKET_DEFAULTS, simulate, combineTimelines, syntheticSeries } from './dca.js';
 import { renderChart } from './chart.js';
 import { buildBackup, parseBackup, restoreBackup, backupFileName } from './backup.js';
-import { parseGoal, goalProgress, allocation, monthChange, hasRecords, hasEntryInMonth, backupDue, monthTw, transactionsCsv } from './insights.js';
+import { parseGoal, goalProgress, allocation, monthChange, hasRecords, hasEntryInMonth, backupDue, monthTw, transactionsCsv,
+  monthlyContribution, monthsToGoal, addMonths, yearlyReport } from './insights.js';
+import { nextDividend } from './dividends.js';
 
 const STORAGE_KEY = 'dca-tracker-plans-v2';
 const SELECTED_KEY = 'dca-tracker-selected-plan';
@@ -52,6 +54,8 @@ const format = {
 const $ = selector => document.querySelector(selector);
 let prices = null;
 let quoteData = null; // 全市場最新收盤（自訂項目的現價與名稱）
+let dividendData = null; // 全部台股現金股利（data/dividends.json，有自訂項目時才載入）
+const DIVIDENDS_URL = './data/dividends.json';
 let plans = loadPlans();
 const results = [];
 
@@ -171,6 +175,13 @@ $('#plan-select').addEventListener('change', () => {
 });
 
 // ---------- 新增、刪除投資項目（台股） ----------
+const anyCustomPlan = () => people.names.some((_, i) => loadPlans(i).some(p => p.custom));
+async function loadDividends() {
+  try {
+    const response = await fetch(DIVIDENDS_URL, { cache: 'no-cache' });
+    if (response.ok) dividendData = await response.json();
+  } catch { /* 沒有股利資料時，自訂項目照常計算，只是不含配息 */ }
+}
 function twStocks() {
   return Object.entries(quoteData?.quotes || {}).filter(([, q]) => q[1] === 'TWSE' || q[1] === 'TPEx');
 }
@@ -206,6 +217,7 @@ $('#item-form').addEventListener('submit', event => {
   $('#item-input').value = '';
   buildPlans(plans.length - 1);
   render();
+  if (!builtIn && !dividendData) loadDividends().then(() => { if (dividendData) render(); });
   itemMessage(`已新增 ${result.name}（${result.code}）。請在下方「每月投入」輸入投入金額與成交價。`);
 });
 function deletePlan(index) {
@@ -327,6 +339,28 @@ function setupEntryForm(index, card) {
     resetEntryForm(index, card);
     card.querySelector('.entry-status').textContent = '已取消修改。';
   });
+  // 快速帶入：日期今天、金額同上一筆投入、成交價預填最新收盤價（都可以再修改）
+  card.querySelector('.entry-quickfill').addEventListener('click', () => {
+    const plan = plans[index];
+    const asset = assetOf(plan);
+    const last = [...plan.entries].sort((a, b) => (a.date < b.date ? -1 : 1)).at(-1);
+    let latest = null;
+    if (asset.custom) {
+      const q = quoteData?.quotes?.[plan.symbol];
+      if (q?.[2] > 0) latest = { price: q[2], date: (quoteData.dates || {})[q[1]] };
+    } else {
+      const s = prices?.symbols?.[plan.symbol];
+      if (s?.close?.length) latest = { price: s.close.at(-1), date: s.dates.at(-1) };
+    }
+    form.elements.date.value = todayString();
+    if (last) form.elements.amount.value = String(last.amount);
+    if (latest) form.elements.price.value = String(latest.price);
+    const parts = [last ? `金額 ${format.money(last.amount)}（同上一筆）` : '', latest ? `成交價 ${format.price(latest.price, asset.currency)}（${latest.date || '最新'} 收盤）` : ''].filter(Boolean);
+    card.querySelector('.entry-status').textContent = parts.length
+      ? `已帶入${parts.join('、')}，請改成實際成交價後再按「送出」。`
+      : '還沒有上一筆投入，也沒有最新收盤價可以帶入。';
+    (last ? form.elements.price : form.elements.amount).focus();
+  });
 }
 function resetEntryForm(index, card) {
   const form = card.querySelector('.entry-form');
@@ -424,7 +458,7 @@ function seriesFor(plan, asset) {
     ...plan.entries.map(e => ({ date: e.date, price: e.price }))];
   const q = quoteData?.quotes?.[plan.symbol];
   const latestDate = q ? (quoteData.dates || {})[q[1]] : null;
-  return syntheticSeries(contributions, q && latestDate ? { date: latestDate, close: q[2] } : null);
+  return syntheticSeries(contributions, q && latestDate ? { date: latestDate, close: q[2] } : null, dividendData?.dividends?.[plan.symbol]);
 }
 function renderPlan(index) {
   const plan = plans[index];
@@ -475,7 +509,9 @@ function renderPlan(index) {
   }
 }
 
-function renderSummary(done = results.filter(Boolean)) {
+const currentPairs = () => plans.map((plan, i) => ({ plan, result: results[i] })).filter(p => p.result);
+function renderSummary(pairs = currentPairs()) {
+  const done = pairs.map(p => p.result);
   const summary = $('#summary');
   if (!done.length) {
     summary.replaceChildren(text('p', prices ? '尚無可計算的方案。' : '等待股價資料…', 'hint'));
@@ -483,6 +519,8 @@ function renderSummary(done = results.filter(Boolean)) {
     $('#timeline-table').replaceChildren();
     renderGoal(null);
     renderAllocation([]);
+    renderYearly([], []);
+    renderUpcoming([]);
     return;
   }
   const sum = key => done.reduce((s, r) => s + r[key], 0);
@@ -502,8 +540,15 @@ function renderSummary(done = results.filter(Boolean)) {
     tile('報酬率', format.percent(invested ? profit / invested : 0), tone(profit), '總損益 ÷ 累計投入'),
     tile('累計領息', format.money(sum('dividendsTWD')), '', '已扣預扣稅')
   );
-  renderGoal(total);
+  // 目標預估：最近 6 個月的平均每月投入，年報酬取各項目年化報酬（依資產加權），限制在 0%～8% 以免過度樂觀
+  const transactions = done.flatMap(r => r.transactions);
+  const weighted = done.filter(r => Number.isFinite(r.annualized) && r.totalTWD > 0);
+  const weight = weighted.reduce((s, r) => s + r.totalTWD, 0);
+  const rate = weight ? Math.min(0.08, Math.max(0, weighted.reduce((s, r) => s + r.annualized * r.totalTWD, 0) / weight)) : 0;
+  renderGoal(total, { monthly: monthlyContribution(transactions, todayString()), rate });
   renderAllocation(done.map(r => ({ symbol: r.symbol, label: labelOf(r.symbol), value: r.totalTWD })));
+  renderYearly(points, transactions.filter(t => t.type === '配息'));
+  renderUpcoming(pairs);
   renderChart($('#chart'), $('#tooltip'), points, format);
   table($('#timeline-table'), ['月份', '累計投入', '資產總值', '損益'],
     [...points].reverse().map(p => [p.date.slice(0, 7), format.money(p.investedTWD), format.money(p.totalTWD), format.signed(p.totalTWD - p.investedTWD)]));
@@ -526,7 +571,7 @@ function loadGoals() {
     return saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : {};
   } catch { return {}; }
 }
-function renderGoal(total) {
+function renderGoal(total, estimate = null) {
   const box = $('#goal');
   const goal = Number(loadGoals()[goalKey()]) || null;
   const button = text('button', goal ? '修改目標' : '設定存錢目標', 'link-button goal-button');
@@ -552,6 +597,78 @@ function renderGoal(total) {
     ? `已達成目標！資產總值 ${format.money(total)}（${share(progress.ratio)}）`
     : `已達成 ${share(progress.ratio)}・還差 ${format.money(progress.remaining)}`;
   box.replaceChildren(head, bar, text('span', note, `goal-note${progress.reached ? ' reached' : ''}`));
+  if (!progress.reached && estimate) {
+    const months = monthsToGoal(total ?? 0, goal, estimate.monthly, estimate.rate);
+    const basis = `每月平均投入 ${format.money(estimate.monthly)}、年報酬 ${share(estimate.rate)}`;
+    let eta;
+    if (months == null) {
+      eta = estimate.monthly > 0 ? `依${basis} 估算，需要 50 年以上。` : '最近 6 個月沒有每月投入，無法估算達成時間。';
+    } else {
+      const month = addMonths(todayString().slice(0, 7), months);
+      const years = Math.floor(months / 12);
+      const rest = months % 12;
+      eta = `依${basis} 估算，約 ${month.slice(0, 4)} 年 ${Number(month.slice(5))} 月達成（${[years ? `${years} 年` : '', rest ? `${rest} 個月` : ''].filter(Boolean).join(' ')}後）。`;
+    }
+    box.append(text('span', `${eta}僅供參考，實際依市場漲跌。`, 'goal-eta'));
+  }
+}
+
+// ---------- 年度報表 ----------
+function renderYearly(points, dividendTxs) {
+  const rows = yearlyReport(points, dividendTxs);
+  $('#yearly').hidden = !rows.length;
+  if (!rows.length) return;
+  const thisYear = todayString().slice(0, 4);
+  table($('#yearly-table'), ['年度', '當年投入', '當年領息', '年底資產', '當年損益', '報酬率'],
+    [...rows].reverse().map(r => [r.year === thisYear ? `${r.year}（至今）` : r.year, format.money(r.invested), format.money(r.dividends),
+      format.money(r.endTotal), format.signed(r.profit), format.percent(r.returnRate)]));
+  $('#yearly-table').querySelectorAll('tbody tr').forEach((tr, i) => {
+    const r = [...rows].reverse()[i];
+    const tn = tone(r.profit);
+    if (tn) [4, 5].forEach(c => tr.children[c].classList.add(tn));
+  });
+  // 手機用卡片顯示（表格欄位太多放不下）
+  $('#yearly-cards').replaceChildren(...[...rows].reverse().map(r => {
+    const li = text('li', '');
+    const tn = tone(r.profit);
+    li.append(text('strong', r.year === thisYear ? `${r.year}（至今）` : r.year, 'yearly-year'),
+      text('span', `${format.signed(r.profit)}（${format.percent(r.returnRate)}）`, `yearly-profit ${tn}`));
+    const dl = text('dl', '');
+    for (const [k, v] of [['當年投入', format.money(r.invested)], ['當年領息', format.money(r.dividends)], ['年底資產', format.money(r.endTotal)]]) {
+      dl.append(text('dt', k), text('dd', v));
+    }
+    li.append(dl);
+    return li;
+  }));
+}
+
+// ---------- 配息預告：依去年同期推估下一次除息與可領金額 ----------
+function dividendHistory(symbol) {
+  return ASSETS[symbol] ? prices?.symbols?.[symbol]?.dividends : dividendData?.dividends?.[symbol];
+}
+function renderUpcoming(pairs) {
+  const today = todayString();
+  const bySymbol = new Map();
+  for (const { plan, result } of pairs) {
+    if (!(result.shares > 0)) continue;
+    const next = nextDividend(dividendHistory(plan.symbol), today);
+    if (!next) continue;
+    const amount = result.shares * next.perShare * (1 - (plan.dividendTax || 0) / 100) * (result.rate || 1);
+    const item = bySymbol.get(plan.symbol) || { symbol: plan.symbol, next, shares: 0, amount: 0, currency: result.currency };
+    item.shares += result.shares;
+    item.amount += amount;
+    bySymbol.set(plan.symbol, item);
+  }
+  const items = [...bySymbol.values()].sort((a, b) => (a.next.date < b.next.date ? -1 : 1));
+  $('#upcoming').hidden = !items.length;
+  $('#upcoming-list').replaceChildren(...items.map(item => {
+    const li = text('li', '');
+    const perShare = item.currency === 'USD' ? `US$${item.next.perShare.toFixed(3)}` : `${Number(item.next.perShare.toFixed(4))} 元`;
+    li.append(text('span', `約 ${item.next.date}`, 'upcoming-date'), text('span', labelOf(item.symbol), 'upcoming-name'),
+      text('span', `每股 ${perShare}・持有 ${format.shares(item.shares, false)} 股`, 'upcoming-detail'),
+      text('strong', `預估可領 ${format.money(item.amount)}`, 'upcoming-amount'));
+    return li;
+  }));
 }
 function editGoal() {
   const goals = loadGoals();
@@ -650,7 +767,7 @@ function computeFamily() {
 }
 function renderFamily() {
   const groups = computeFamily();
-  renderSummary(groups.flatMap(g => g.results));
+  renderSummary(groups.flatMap(g => g.plans.map((plan, i) => ({ plan, result: g.all[i] })).filter(p => p.result)));
   const familyTable = $('#family-table');
   if (!groups.length) { familyTable.replaceChildren(); return; }
   const totals = groups.map(g => {
@@ -745,6 +862,7 @@ async function loadPrices() {
     try {
       const qr = await fetch(QUOTES_URL, { cache: 'no-cache' });
       if (qr.ok) { quoteData = await qr.json(); fillItemOptions(); }
+      if (anyCustomPlan()) await loadDividends();
     } catch { /* 自訂項目會改用最後一筆成交價 */ }
     const updated = new Date(data.updatedAt);
     const ageDays = (Date.now() - updated.getTime()) / 86400000;
