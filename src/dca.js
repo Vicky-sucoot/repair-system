@@ -88,23 +88,28 @@ export function simulate(plan, series, fx = null, asset = ASSETS[plan.symbol]) {
   const rateAt = date => (needsFx ? valueOnOrBefore(fx, date) : 1);
   const lastDate = dates[dates.length - 1];
 
-  // 建立依日期排序的事件；同一天先除息（當天買進不參與配息），再買進，最後記錄走勢。
+  // 建立依日期排序的事件；同一天先除權息（當天買進不參與配息），再買進／賣出，最後記錄走勢。
   const contributions = [];
   if (plan.initial > 0 && plan.startDate) contributions.push({ id: 'initial', date: plan.startDate, amount: plan.initial, type: '原始投入', price: plan.initialPrice > 0 ? Number(plan.initialPrice) : null });
   for (const entry of plan.entries || []) {
-    if (entry.amount > 0 && entry.date) contributions.push({ ...entry, type: '每月投入' });
+    if (entry.side === 'sell') {
+      if (entry.shares > 0 && entry.price > 0 && entry.date) contributions.push({ ...entry, type: '賣出', sell: true });
+    } else if (entry.amount > 0 && entry.date) contributions.push({ ...entry, type: '每月投入' });
   }
   const pending = contributions.filter(c => indexOnOrAfter(dates, c.date) >= dates.length);
   const events = [];
   for (const c of contributions) {
     const index = indexOnOrAfter(dates, c.date);
-    if (index < dates.length) events.push({ date: dates[index], order: 1, kind: 'buy', contribution: c });
+    if (index < dates.length) events.push({ date: dates[index], order: 1, kind: c.sell ? 'sell' : 'buy', contribution: c });
   }
   const firstDate = events.reduce((min, e) => (e.date < min ? e.date : min), '9999-12-31');
-  for (const [exDate, perShare] of series.dividends || []) {
-    if (exDate < firstDate || exDate > lastDate || !(perShare > 0)) continue;
+  // 股利：[除息日, 每股現金股利, 每股配股（選填，例如 0.05 表示每 1 股配 0.05 股）]
+  for (const [exDate, perShare, stockRatio] of series.dividends || []) {
+    if (exDate < firstDate || exDate > lastDate) continue;
     const index = indexOnOrAfter(dates, exDate);
-    if (index < dates.length) events.push({ date: dates[index], order: 0, kind: 'dividend', perShare });
+    if (index >= dates.length) continue;
+    if (perShare > 0) events.push({ date: dates[index], order: 0, kind: 'dividend', perShare });
+    if (stockRatio > 0) events.push({ date: dates[index], order: 0, kind: 'stock', ratio: stockRatio });
   }
   // 每月最後一個交易日記錄一次資產走勢，最後一天一定記錄。
   for (let i = indexOnOrAfter(dates, firstDate); i < dates.length; i += 1) {
@@ -114,14 +119,19 @@ export function simulate(plan, series, fx = null, asset = ASSETS[plan.symbol]) {
   events.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.order - b.order));
 
   const fee = { feeRate: plan.feeRate, wholeShares: plan.wholeShares };
+  // 賣出時的證券交易稅：台股 ETF（00 開頭）0.1%、個股 0.3%；美股不收
+  const sellTaxRate = asset.currency === 'TWD' ? (/^00/.test(plan.symbol) ? 0.001 : 0.003) : 0;
   const transactions = [];
   const timeline = [];
   const flows = [];
   let shares = 0;
-  let investedTWD = 0;
+  let investedTWD = 0;  // 持有中的投入成本（賣出時依平均成本扣除）
+  let boughtTWD = 0;    // 累計買進成本（含手續費，不扣賣出）
+  let realizedTWD = 0;  // 已實現損益（賣出所得－賣出部分的成本）
   let feesTWD = 0;
   let cashTWD = 0;
   let dividendsTWD = 0;
+  let started = false;
 
   // manualPrice：使用者輸入的實際成交價；未輸入時以當日收盤價換算股數。
   const execute = (date, budgetTWD, type, id = null, manualPrice = null) => {
@@ -142,9 +152,31 @@ export function simulate(plan, series, fx = null, asset = ASSETS[plan.symbol]) {
       const c = event.contribution;
       const tx = execute(event.date, c.amount, c.type, c.id, c.price);
       investedTWD += tx.costTWD;
+      boughtTWD += tx.costTWD;
+      started = true;
       tx.investedAfter = investedTWD;
       tx.requestedDate = c.date;
       if (tx.costTWD > 0) flows.push({ date: event.date, amount: -tx.costTWD });
+    } else if (event.kind === 'sell') {
+      const c = event.contribution;
+      const sold = Number(c.shares);
+      if (sold > shares + 1e-9) {
+        throw new Error(`${c.date} 賣出 ${Number(sold.toFixed(4))} 股，超過當時的庫存 ${Number(shares.toFixed(4))} 股，請確認股數或日期。`);
+      }
+      const rate = rateAt(event.date);
+      const gross = sold * c.price;
+      const feeAmount = gross > 0 ? Math.max(plan.minFee / rate, gross * plan.feeRate / 100) : 0;
+      const tax = gross * sellTaxRate;
+      const proceedsTWD = (gross - feeAmount - tax) * rate;
+      const costRemoved = shares > 0 ? investedTWD * (sold / shares) : 0;
+      shares = Math.abs(shares - sold) < 1e-9 ? 0 : shares - sold;
+      investedTWD = shares === 0 ? 0 : investedTWD - costRemoved;
+      realizedTWD += proceedsTWD - costRemoved;
+      feesTWD += (feeAmount + tax) * rate;
+      flows.push({ date: event.date, amount: proceedsTWD });
+      transactions.push({ id: c.id, date: event.date, requestedDate: c.date, type: '賣出', amountTWD: proceedsTWD, price: c.price, manualPrice: true, rate,
+        shares: -sold, feeTWD: (feeAmount + tax) * rate, taxTWD: tax * rate, costTWD: -proceedsTWD, realizedTWD: proceedsTWD - costRemoved,
+        sharesAfter: shares, investedAfter: investedTWD });
     } else if (event.kind === 'dividend') {
       if (shares <= 0) continue;
       const net = shares * event.perShare * (1 - plan.dividendTax / 100);
@@ -157,9 +189,16 @@ export function simulate(plan, series, fx = null, asset = ASSETS[plan.symbol]) {
       } else {
         cashTWD += netTWD;
       }
-    } else if (investedTWD > 0) {
+    } else if (event.kind === 'stock') {
+      // 配股：成本不變、股數增加（整股時無條件捨去零股）
+      if (shares <= 0) continue;
+      const added = plan.wholeShares ? Math.floor(shares * event.ratio + 1e-9) : shares * event.ratio;
+      if (!(added > 0)) continue;
+      shares += added;
+      transactions.push({ id: null, date: event.date, type: '配股', amountTWD: 0, price: event.ratio, rate: rateAt(event.date), shares: added, feeTWD: 0, costTWD: 0, sharesAfter: shares });
+    } else if (started) {
       const valueTWD = shares * close[event.index] * rateAt(event.date);
-      timeline.push({ date: event.date, investedTWD, valueTWD, totalTWD: valueTWD + cashTWD });
+      timeline.push({ date: event.date, investedTWD, valueTWD, totalTWD: valueTWD + cashTWD, realizedTWD });
     }
   }
 
@@ -167,7 +206,7 @@ export function simulate(plan, series, fx = null, asset = ASSETS[plan.symbol]) {
   const rateNow = rateAt(lastDate);
   const marketValueTWD = shares * price * rateNow;
   const totalTWD = marketValueTWD + cashTWD;
-  const profitTWD = totalTWD - investedTWD;
+  const profitTWD = totalTWD - investedTWD + realizedTWD; // 未實現＋已實現
   if (totalTWD > 0) flows.push({ date: lastDate, amount: totalTWD });
   return {
     symbol: plan.symbol,
@@ -177,7 +216,9 @@ export function simulate(plan, series, fx = null, asset = ASSETS[plan.symbol]) {
     rate: rateNow,
     currency: asset.currency,
     investedTWD,
-    pendingTWD: pending.reduce((sum, c) => sum + c.amount, 0),
+    boughtTWD,
+    realizedTWD,
+    pendingTWD: pending.filter(c => !c.sell).reduce((sum, c) => sum + c.amount, 0),
     pending,
     feesTWD,
     marketValueTWD,
@@ -185,7 +226,7 @@ export function simulate(plan, series, fx = null, asset = ASSETS[plan.symbol]) {
     dividendsTWD,
     totalTWD,
     profitTWD,
-    returnRate: investedTWD > 0 ? profitTWD / investedTWD : 0,
+    returnRate: boughtTWD > 0 ? profitTWD / boughtTWD : 0, // 總損益 ÷ 累計買進成本
     annualized: xirr(flows),
     averageCost: shares > 0 ? (investedTWD / shares) : 0,
     transactions,
@@ -201,16 +242,18 @@ export function combineTimelines(timelines) {
   return months.map(month => {
     let investedTWD = 0;
     let totalTWD = 0;
+    let realizedTWD = 0;
     let date = '';
     timelines.forEach((points, i) => {
       while (cursors[i] < points.length && points[cursors[i]].date.slice(0, 7) <= month) last[i] = points[cursors[i]++];
       if (last[i]) {
         investedTWD += last[i].investedTWD;
         totalTWD += last[i].totalTWD;
+        realizedTWD += last[i].realizedTWD || 0;
         if (last[i].date > date && last[i].date.slice(0, 7) === month) date = last[i].date;
       }
     });
-    return { date: date || `${month}-01`, investedTWD, totalTWD };
+    return { date: date || `${month}-01`, investedTWD, totalTWD, realizedTWD };
   });
 }
 
@@ -226,7 +269,7 @@ export function syntheticSeries(contributions, latest = null, dividends = []) {
   if (latest?.date && latest.close > 0 && (!map.size || latest.date >= [...map.keys()].sort().at(-1))) map.set(latest.date, latest.close);
   let dates = [...map.keys()].sort();
   // 除息日加入走勢（價格沿用前一個已知價格），讓配息與股息再投入記在實際的除息日
-  const cash = (dividends || []).filter(([d, v]) => d && v > 0 && dates.length && d > dates[0] && d <= dates.at(-1));
+  const cash = (dividends || []).filter(([d, v, s]) => d && (v > 0 || s > 0) && dates.length && d > dates[0] && d <= dates.at(-1));
   for (const [d] of cash) {
     if (map.has(d)) continue;
     const before = dates.filter(x => x < d).at(-1);

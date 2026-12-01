@@ -53,11 +53,22 @@
           <div class="alloc-head"><span class="chart-title">配息預告</span><span class="hint">依去年同期推估，實際以公司公告為準</span></div>
           <ul id="upcoming-list" class="upcoming-list"></ul>
         </div>
+        <details id="rebalance" class="rebalance" hidden>
+          <summary>目標配置與每月分配建議</summary>
+          <p class="hint">設定各投資項目想要的比例（合計 100%），再輸入這次要投入的總金額，按「計算」會建議各買多少，讓配置接近目標（先補足低於目標的項目）。</p>
+          <div id="target-inputs" class="target-inputs"></div>
+          <p id="target-sum" class="hint" role="status"></p>
+          <form id="rebalance-form" class="rebalance-form">
+            <label>這次要投入（新台幣）<input name="amount" type="number" min="1" step="1" inputmode="numeric" placeholder="例如 20000"></label>
+            <button type="submit">計算</button>
+          </form>
+          <ul id="rebalance-result" class="rebalance-result" aria-live="polite"></ul>
+        </details>
         <details id="yearly" class="yearly" hidden>
           <summary>年度報表</summary>
           <div class="table-wrap yearly-wide"><table id="yearly-table" class="yearly-table"></table></div>
           <ol id="yearly-cards" class="yearly-cards"></ol>
-          <p class="hint">當年損益＝年底資產－年初資產－當年投入；報酬率以「當年損益 ÷（年初資產＋當年投入的一半）」簡易估算，含配息。</p>
+          <p class="hint">當年投入為持有成本的變化（買進增加、賣出依平均成本減少）；當年損益＝年底資產－年初資產－當年投入＋當年已實現損益；報酬率以「當年損益 ÷（年初資產＋當年投入的一半）」簡易估算，含配息。</p>
         </details>
         <div id="family-breakdown" class="table-wrap family-breakdown" hidden><table id="family-table" class="family-table"></table></div>
         <figure class="chart-figure">
@@ -263,8 +274,9 @@
       <h3>每月投入</h3>
       <form class="entry-form">
         <div class="entry-grid">
-          <label>投入日期<input name="date" type="date" required min="2009-01-01"></label>
-          <label>投入金額（新台幣）<input name="amount" type="number" required inputmode="numeric" min="1" step="1" placeholder="例如 8000"></label>
+          <label>類型<select name="side"><option value="buy">買進</option><option value="sell">賣出</option></select></label>
+          <label>日期<input name="date" type="date" required min="2009-01-01"></label>
+          <label><span class="entry-amount-label">投入金額（新台幣）</span><input name="amount" type="number" required inputmode="numeric" min="1" step="1" placeholder="例如 8000"></label>
           <label>成交價（<span class="entry-price-unit">NT$</span>）<input name="price" type="number" required inputmode="decimal" min="0.0001" step="any" placeholder="必填"></label>
           <div class="entry-buttons">
             <button type="submit" class="entry-submit">送出</button>

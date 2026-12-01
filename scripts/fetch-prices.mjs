@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { parseYahooChart, chartUrl } from '../src/yahoo.js';
 import { parseTaifexCsv, nightSessionSeries, settlementSeries, futDataDownBody, parseFxCsv, fxDataDownBody } from '../src/taifex.js';
 import { parseCnyesHistory, cnyesHistoryUrl } from '../src/cnyes.js';
-import { parseTwseDividends, parseTpexDividends, mergeDividendRows } from '../src/dividends.js';
+import { parseTwseDividends, parseTwseExRights, parseTwseDetail, parseTpexDividends, mergeDividendRows } from '../src/dividends.js';
 import { parseStockDay, parseDividends, parseIndexHistory, detectSplits, adjustForSplits, monthStarts } from '../src/twse.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -262,32 +262,65 @@ await mkdir(dirname(output), { recursive: true });
 await writeFile(output, `${JSON.stringify(data)}\n`);
 console.log(`已寫入 ${output}${failures.length ? `（${failures.join('、')} 沿用舊資料）` : ''}`);
 
-// ---------- 全部台股現金股利（data/dividends.json）：新增的個股計算配息、配息預告 ----------
-// 第一次自 DIVIDEND_START_YEAR 起逐年回補（上市、上櫃各一次請求），之後只重抓去年與今年。
+// ---------- 全部台股現金股利與配股（data/dividends.json）：新增的個股計算配息、配股、配息預告 ----------
+// 第一次（或資料格式更新後）自 DIVIDEND_START_YEAR 起逐年回補，之後只重抓去年與今年。
+// 上市除權（含除權息）需逐檔查明細，每次最多查 DETAIL_PER_RUN 筆，其餘記在 pending 下次再查（避免單次執行過久）。
 const DIVIDEND_START_YEAR = 2020;
+const DIVIDEND_VERSION = 2;
+const DETAIL_PER_RUN = 100;
 const dividendOutput = resolve(root, 'data/dividends.json');
 try {
   const started = Date.now();
   let prevDividends = null;
   try { prevDividends = JSON.parse(await readFile(dividendOutput, 'utf8')); } catch { /* 第一次執行 */ }
+  const upToDate = prevDividends?.version === DIVIDEND_VERSION;
   const thisYear = Number(todayTw().slice(0, 4));
-  const firstYear = prevDividends?.dividends ? thisYear - 1 : DIVIDEND_START_YEAR;
+  const firstYear = upToDate ? thisYear - 1 : DIVIDEND_START_YEAR;
+  const details = upToDate ? { ...(prevDividends.details || {}) } : {}; // 明細鍵 → [現金股利, 配股]
   let rows = [];
+  let exRights = upToDate ? [...(prevDividends.pending || [])] : [];
   for (let y = firstYear; y <= thisYear; y += 1) {
     const twse = await request(`https://www.twse.com.tw/rwd/zh/exRight/TWT49U?startDate=${y}0101&endDate=${y}1231&response=json`, { minInterval: 3000 });
     const tpex = await request(`https://www.tpex.org.tw/www/zh-tw/bulletin/exDailyQ?startDate=${y}/01/01&endDate=${y}/12/31&response=json`, { minInterval: 2000 });
     const yearRows = [...parseTwseDividends(twse), ...parseTpexDividends(tpex)];
     if (!yearRows.length && y < thisYear) throw new Error(`${y} 年沒有任何股利資料`);
     rows = rows.concat(yearRows);
+    exRights = exRights.concat(parseTwseExRights(twse));
   }
-  const dividends = mergeDividendRows(prevDividends?.dividends, rows, `${firstYear}-01-01`);
+  // 上市除權明細：已查過的直接使用，未查過的依序查詢（每次有上限）
+  const seen = new Set();
+  exRights = exRights.filter(([, , key]) => key && !seen.has(key) && seen.add(key));
+  let fetched = 0;
+  const pending = [];
+  for (const [code, date, key] of exRights) {
+    if (!details[key] && fetched < DETAIL_PER_RUN) {
+      try {
+        const [stk, day] = key.split(',');
+        const detail = parseTwseDetail(await request(`https://www.twse.com.tw/rwd/zh/exRight/TWT49UDetail?STK_NO=${encodeURIComponent(stk)}&T1=${day}&response=json`, { minInterval: 3000 }));
+        if (detail) details[key] = [detail.cash, detail.ratio];
+      } catch (error) {
+        console.error(`除權明細 ${key}：${error.message}`);
+      }
+      fetched += 1;
+    }
+    if (details[key]) {
+      const [cash, ratio] = details[key];
+      if (cash > 0 || ratio > 0) rows.push([code, date, cash, ratio]);
+    } else {
+      pending.push([code, date, key]);
+    }
+  }
+  const dividends = mergeDividendRows(upToDate ? prevDividends.dividends : null, rows, upToDate ? `${firstYear}-01-01` : null);
   await writeFile(dividendOutput, `${JSON.stringify({
+    version: DIVIDEND_VERSION,
     updatedAt: new Date().toISOString(),
-    source: '臺灣證券交易所（TWT49U，純除息）、證券櫃檯買賣中心（除權除息計算結果表，息值）',
+    source: '臺灣證券交易所（TWT49U、除權明細 TWT49UDetail）、證券櫃檯買賣中心（除權除息計算結果表）',
     from: `${DIVIDEND_START_YEAR}-01-01`,
     dividends,
+    details,
+    pending,
   })}\n`);
-  console.log(`台股股利：完成（${Object.keys(dividends).length} 檔，${Math.round((Date.now() - started) / 1000)} 秒）`);
+  console.log(`台股股利：完成（${Object.keys(dividends).length} 檔，查詢除權明細 ${fetched} 筆，尚待查詢 ${pending.length} 筆，${Math.round((Date.now() - started) / 1000)} 秒）`);
 } catch (error) {
   console.error(`台股股利：${error.message}（沿用舊資料）`);
 }

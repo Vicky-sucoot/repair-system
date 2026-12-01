@@ -106,3 +106,25 @@ test('年度報表', () => {
   assert.equal(rows[1].returnRate, 0);
   assert.deepEqual(yearlyReport([]), []);
 });
+
+import { allocateContribution } from '../src/insights.js';
+
+test('目標配置分配：先補缺口、補滿後依比例、取整數', () => {
+  // 目前 0050 70,000、VOO 30,000；目標 60/40；投入 20,000 → 投入後總額 120,000，目標 72,000／48,000
+  const r = allocateContribution([{ symbol: '0050.TW', value: 70000 }, { symbol: 'VOO', value: 30000 }], { '0050.TW': 60, VOO: 40 }, 20000);
+  assert.deepEqual(r.map(x => [x.symbol, x.amount]), [['VOO', 18000], ['0050.TW', 2000]]);
+  assert.equal(r[0].after, 0.4);
+  assert.equal(r[1].before, 0.7);
+  // 缺口小於投入金額：補滿後餘額依比例
+  const r2 = allocateContribution([{ symbol: 'A', value: 50 }, { symbol: 'B', value: 50 }], { A: 50, B: 50 }, 101);
+  assert.deepEqual(r2.map(x => [x.symbol, x.amount]).sort(), [['A', 51], ['B', 50]]);
+  // 新標的（目前沒有市值）與沒有目標的標的
+  const r3 = allocateContribution([{ symbol: 'A', value: 100 }, { symbol: 'X', value: 100 }], { A: 50, C: 50 }, 100);
+  // 投入後總額 300：A 目標 150（缺 50）、C 目標 150（缺 150），依缺口比例分配 100
+  assert.deepEqual(Object.fromEntries(r3.map(x => [x.symbol, x.amount])), { A: 25, C: 75, X: 0 });
+  // 比例合計不是 100 時依比例換算
+  const r4 = allocateContribution([], { A: 1, B: 3 }, 400);
+  assert.deepEqual(Object.fromEntries(r4.map(x => [x.symbol, x.amount])), { A: 100, B: 300 });
+  assert.deepEqual(allocateContribution([], {}, 100), []);
+  assert.deepEqual(allocateContribution([{ symbol: 'A', value: 1 }], { A: 100 }, 0), []);
+});
