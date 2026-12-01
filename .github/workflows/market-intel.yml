@@ -46,5 +46,6 @@ jobs:
             echo "資料沒有變化"; exit 0
           fi
           git commit -m "Update foreign investor, news and watchlist data"
-          for i in 1 2 3; do git pull --rebase origin main && git push && exit 0; sleep 5; done
+          # 另一次執行已先提交資料時，以這次新產生的資料為準（-X theirs：重放中的提交）
+          for i in 1 2 3; do git pull --rebase -X theirs origin main && git push && exit 0; git rebase --abort 2>/dev/null; sleep 5; done
           exit 1
