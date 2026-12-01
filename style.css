@@ -129,7 +129,7 @@ button:disabled { cursor: not-allowed; }
   .mylist-table th:nth-child(4), .mylist-table td:nth-child(4) { display: none; } /* 手機隱藏漲跌點數，保留漲跌幅 */
   .mylist-table th, .mylist-table td { padding: 6px 5px; }
   .mylist-table .link-button { margin-left: 0; padding: 2px 6px; min-height: 32px; font-size: .75rem; }
-  .mylist-table td:nth-child(2) { min-width: 5.5em; }
+  .mylist-table td:nth-child(2) { min-width: 4.5em; }
   .mylist-table .name-en { display: none; }
 }
 @media (max-width: 380px) {
@@ -139,7 +139,7 @@ button:disabled { cursor: not-allowed; }
 
 /* 底部選項列（單頁面切換） */
 .page-intro { margin: -12px 0 20px; color: var(--ink-2); }
-body { padding-bottom: calc(64px + env(safe-area-inset-bottom)); }
+body { padding-bottom: calc(76px + env(safe-area-inset-bottom)); }
 .tabbar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 10; display: flex; justify-content: center;
   background: var(--surface); border-top: 1px solid var(--border); box-shadow: 0 -4px 16px #0000000f;
   padding: 6px max(8px, env(safe-area-inset-left)) calc(6px + env(safe-area-inset-bottom)); }
@@ -265,3 +265,63 @@ footer { text-align: center; margin-top: 28px; color: var(--ink); }
   .tile { padding: 10px 12px; }
   .tile-value { font-size: clamp(.9rem, 4.4vw, 1.1rem); }
 }
+
+/* ---------- 底部選項列圖示 ---------- */
+.tabbar button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; min-height: 56px; font-size: .78rem; }
+.tab-icon { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+@media (max-width: 400px) { .tabbar button { font-size: .72rem; } .tab-icon { width: 20px; height: 20px; } }
+
+/* ---------- 總覽：損益放大 ---------- */
+.tile-hero { grid-column: 1 / -1; background: var(--surface-2); }
+.tile-hero .tile-value { font-size: clamp(1.8rem, 7vw, 2.6rem); font-weight: 800; }
+.tile-hero .tile-sub { font-size: .9rem; font-weight: 650; }
+.tile-hero .tile-sub.up { color: var(--up); }
+.tile-hero .tile-sub.down { color: var(--down); }
+
+/* ---------- 提醒 ---------- */
+.reminder-banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px;
+  margin: 0 0 16px; padding: 12px 16px; border-radius: 14px; border: 1px solid #e8b04a; background: #fff6e0; color: #5c4200; font-weight: 600; }
+.month-reminder { margin: 4px 0 0; padding: 8px 12px; border-radius: 10px; background: #fff6e0; color: #5c4200; border: 1px solid #e8b04a; font-size: .9rem; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .reminder-banner, :root:not([data-theme="light"]) .month-reminder { background: #3a2f12; color: #f5dc9b; border-color: #8a6a1c; }
+}
+:root[data-theme="dark"] .reminder-banner, :root[data-theme="dark"] .month-reminder { background: #3a2f12; color: #f5dc9b; border-color: #8a6a1c; }
+
+/* ---------- 存錢目標 ---------- */
+.goal { display: flex; flex-direction: column; gap: 6px; margin-top: 16px; }
+.goal:has(> .hint) { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 8px; }
+.goal .link-button { margin-left: 0; }
+.goal-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.goal-bar { height: 14px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); overflow: hidden; }
+.goal-fill { display: block; height: 100%; border-radius: 999px; background: var(--person, var(--accent)); }
+.goal-note { color: var(--ink-2); font-size: .9rem; font-variant-numeric: tabular-nums; }
+.goal-note.reached { color: var(--person, var(--accent)); font-weight: 700; }
+
+/* ---------- 資產配置（顏色經色盲與對比檢查；深色模式另一組） ---------- */
+:root { --alloc-1: #257de0; --alloc-2: #f47230; --alloc-3: #00b894; --alloc-4: #f2a600; --alloc-5: #ee7fac; --alloc-6: #008a17; --alloc-other: #8f9a97; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) { --alloc-1: #338ced; --alloc-2: #e76624; --alloc-3: #00a888; --alloc-4: #d28e05; --alloc-5: #e24d8b; --alloc-6: #0aac23; --alloc-other: #7c8784; }
+}
+:root[data-theme="dark"] { --alloc-1: #338ced; --alloc-2: #e76624; --alloc-3: #00a888; --alloc-4: #d28e05; --alloc-5: #e24d8b; --alloc-6: #0aac23; --alloc-other: #7c8784; }
+.allocation { margin-top: 20px; }
+.alloc-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.alloc-bar { display: flex; gap: 2px; height: 14px; margin: 8px 0 10px; }
+.alloc-seg { flex-basis: 0; min-width: 3px; }
+.alloc-seg:first-child { border-radius: 4px 0 0 4px; }
+.alloc-seg:last-child { border-radius: 0 4px 4px 0; }
+.alloc-seg:only-child { border-radius: 4px; }
+.alloc-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.alloc-list li { display: grid; grid-template-columns: 12px minmax(0, 1fr) auto 4.2em; align-items: center; gap: 8px; font-size: .9rem; }
+.alloc-swatch { width: 12px; height: 12px; border-radius: 3px; }
+.alloc-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.alloc-value, .alloc-share { font-variant-numeric: tabular-nums; text-align: right; }
+.alloc-share { font-weight: 700; }
+
+/* ---------- 自選清單排序 ---------- */
+.mylist-tools { display: flex; align-items: center; gap: 8px; margin: 4px 0 8px; font-size: .9rem; }
+.mylist-tools select { max-width: 100%; }
+.mylist-table.arranging td.move-group { text-align: center; white-space: nowrap; }
+.mylist-table.arranging th:nth-child(3) { text-align: center; }
+.mylist-table .move-button { min-width: 40px; min-height: 36px; margin: 0 2px; font-size: .85rem; }
+.mylist-table.arranging td:nth-child(4), .mylist-table.arranging th:nth-child(4) { display: table-cell; } /* 調整順序時第 4 欄是「移除」，手機也要顯示 */
+.mylist-tools .link-button { margin-left: 4px; }

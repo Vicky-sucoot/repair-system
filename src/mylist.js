@@ -3,6 +3,7 @@
 (() => {
   const KEY = 'dca-tracker-mylist';
   const MARKET_KEY = 'dca-tracker-mylist-market';
+  const SORT_KEY = 'dca-tracker-mylist-sort';
   // 選單市場 → 資料中的市場代碼
   const MARKETS = { TW: ['TWSE', 'TPEx'], US: ['US'], JP: ['JP'] };
   const PLACEHOLDER = {
@@ -17,6 +18,7 @@
   const $ = selector => document.querySelector(selector);
   let quotes = {};
   let list = load();
+  let arranging = false; // 「調整順序」模式：以 ▲▼ 取代價格欄位（窄螢幕也放得下）
 
   function load() {
     try {
@@ -90,7 +92,13 @@
     table.closest('.table-wrap').hidden = false;
     const thead = el('thead');
     const hr = el('tr');
-    ['代號', '名稱', '收盤', '漲跌', '漲跌幅', ''].forEach(h => hr.append(el('th', h)));
+    const sort = $('#mylist-sort').value;
+    if (sort !== 'custom') arranging = false;
+    $('#mylist-arrange').hidden = sort !== 'custom' || list.length < 2;
+    $('#mylist-arrange').textContent = arranging ? '完成' : '調整順序';
+    $('#mylist-arrange').setAttribute('aria-pressed', String(arranging));
+    table.classList.toggle('arranging', arranging);
+    (arranging ? ['代號', '名稱', '順序', ''] : ['代號', '名稱', '收盤', '漲跌', '漲跌幅', '']).forEach(h => hr.append(el('th', h)));
     const FLAG = { TPEx: '櫃', US: '美', JP: '日' };
     const LINK = {
       TWSE: c => `https://tw.stock.yahoo.com/quote/${encodeURIComponent(c)}.TW`,
@@ -108,7 +116,31 @@
     };
     thead.append(hr);
     const tbody = el('tbody');
-    for (const code of list) {
+    // 排序：自訂順序（加入順序，可上移／下移）、漲跌幅、代號；沒有漲跌資料的排最後
+    const pctOf = code => {
+      const q = quotes[code];
+      if (!q || q[2] == null || q[3] == null || q[2] === q[3]) return null;
+      return q[3] / (q[2] - q[3]);
+    };
+    const byPct = dir => (a, b) => {
+      const x = pctOf(a); const y = pctOf(b);
+      if (x == null || y == null) return (x == null) - (y == null);
+      return dir * (y - x);
+    };
+    const ordered = sort === 'gain' ? [...list].sort(byPct(1))
+      : sort === 'loss' ? [...list].sort(byPct(-1))
+        : sort === 'code' ? [...list].sort((a, b) => shortCode(a).localeCompare(shortCode(b), 'en', { numeric: true }))
+          : list;
+    const move = (code, step) => {
+      const i = list.indexOf(code);
+      const j = i + step;
+      if (i < 0 || j < 0 || j >= list.length) return;
+      [list[i], list[j]] = [list[j], list[i]];
+      save();
+      render();
+      tbody.closest('table')?.querySelector(`button[data-move="${step}"][data-code="${code}"]`)?.focus();
+    };
+    for (const code of ordered) {
       const q = quotes[code];
       const tr = el('tr');
       const nameCell = el('td');
@@ -139,6 +171,24 @@
         render();
       });
       const actions = el('td', '', 'row-actions');
+      if (arranging) {
+        const i = list.indexOf(code);
+        const group = el('td', '', 'move-group');
+        for (const [step, mark, word] of [[-1, '▲', '上移'], [1, '▼', '下移']]) {
+          const b = el('button', mark, 'link-button move-button');
+          b.type = 'button';
+          b.dataset.move = String(step);
+          b.dataset.code = code;
+          b.disabled = (step < 0 && i === 0) || (step > 0 && i === list.length - 1);
+          b.setAttribute('aria-label', `${word} ${q ? label(code) : code}`);
+          b.addEventListener('click', () => move(code, step));
+          group.append(b);
+        }
+        actions.append(remove);
+        tr.append(el('td', shortCode(code)), nameCell, group, actions);
+        tbody.append(tr);
+        continue;
+      }
       actions.append(remove);
       tr.append(el('td', shortCode(code)), nameCell,
         close != null ? priceCell(close, q[1]) : el('td', q && NO_PRICE.includes(q[1]) ? '點名稱看報價' : '—', 'hint no-price'),
@@ -154,6 +204,19 @@
     const savedMarket = localStorage.getItem(MARKET_KEY);
     if (MARKETS[savedMarket]) $('#mylist-market').value = savedMarket;
   } catch { /* 忽略 */ }
+  try {
+    const savedSort = localStorage.getItem(SORT_KEY);
+    if ([...$('#mylist-sort').options].some(o => o.value === savedSort)) $('#mylist-sort').value = savedSort;
+  } catch { /* 忽略 */ }
+  $('#mylist-arrange').addEventListener('click', () => {
+    arranging = !arranging;
+    message(arranging ? '按 ▲▼ 調整順序，完成後按「完成」。' : '已儲存順序。');
+    render();
+  });
+  $('#mylist-sort').addEventListener('change', () => {
+    try { localStorage.setItem(SORT_KEY, $('#mylist-sort').value); } catch { /* 忽略 */ }
+    render();
+  });
   $('#mylist-market').addEventListener('change', () => {
     try { localStorage.setItem(MARKET_KEY, market()); } catch { /* 忽略 */ }
     $('#mylist-input').value = '';
