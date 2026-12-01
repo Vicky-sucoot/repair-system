@@ -2,7 +2,7 @@ import { ASSETS, FX_SYMBOL, MARKET_DEFAULTS, simulate, combineTimelines, synthet
 import { renderChart } from './chart.js';
 import { buildBackup, parseBackup, restoreBackup, backupFileName } from './backup.js';
 import { parseGoal, goalProgress, allocation, monthChange, hasRecords, hasEntryInMonth, backupDue, monthTw, transactionsCsv,
-  monthlyContribution, monthsToGoal, addMonths, yearlyReport } from './insights.js';
+  monthlyContribution, monthsToGoal, addMonths, yearlyReport, allocateContribution } from './insights.js';
 import { nextDividend } from './dividends.js';
 
 const STORAGE_KEY = 'dca-tracker-plans-v2';
@@ -13,6 +13,7 @@ const PEOPLE_KEY = 'dca-tracker-people';
 const PEOPLE_COUNT = 3;
 const GOALS_KEY = 'dca-tracker-goals';          // 存錢目標：{ '0': 金額, '1': …, family: … }
 const LAST_BACKUP_KEY = 'dca-tracker-last-backup'; // 上次匯出備份的時間
+const TARGETS_KEY = 'dca-tracker-targets'; // 目標配置：{ '0': { 標的: 百分比 }, … }
 const people = loadPeople();
 const planKey = (person = people.current) => (person === 0 ? STORAGE_KEY : `${STORAGE_KEY}-person${person + 1}`);
 const selectedKey = (person = people.current) => (person === 0 ? SELECTED_KEY : `${SELECTED_KEY}-person${person + 1}`);
@@ -71,7 +72,10 @@ function loadPlans(person = people.current) {
       for (const key of SETTING_FIELDS) if (p?.[key] !== undefined) plan[key] = p[key];
       if (!custom && !ASSETS[plan.symbol]) plan.symbol = DEFAULT_PLANS[i % DEFAULT_PLANS.length].symbol;
       plan.entries = Array.isArray(p?.entries)
-        ? p.entries.filter(e => e && typeof e.date === 'string' && Number(e.amount) > 0).map(e => ({ id: String(e.id), date: e.date, amount: Number(e.amount), price: Number(e.price) > 0 ? Number(e.price) : null }))
+        ? p.entries.filter(e => e && typeof e.date === 'string' && (e.side === 'sell' ? Number(e.shares) > 0 && Number(e.price) > 0 : Number(e.amount) > 0))
+          .map(e => (e.side === 'sell'
+            ? { id: String(e.id), date: e.date, side: 'sell', shares: Number(e.shares), price: Number(e.price) }
+            : { id: String(e.id), date: e.date, amount: Number(e.amount), price: Number(e.price) > 0 ? Number(e.price) : null }))
         : [];
       return plan;
     });
@@ -310,30 +314,51 @@ const editingEntry = [];
 function setupEntryForm(index, card) {
   const form = card.querySelector('.entry-form');
   form.elements.date.value = todayString();
+  form.elements.side.addEventListener('change', () => updateEntrySide(index, card));
+  updateEntrySide(index, card);
   form.addEventListener('submit', event => {
     event.preventDefault();
     if (!form.reportValidity()) return;
+    const status = card.querySelector('.entry-status');
     const date = form.elements.date.value;
-    const amount = Math.round(Number(form.elements.amount.value));
-    if (!(amount > 0)) return;
-    // 每月投入的成交價為必填。
+    const sell = form.elements.side.value === 'sell';
+    const plan = plans[index];
+    const quantity = Number(form.elements.amount.value);
+    const amount = Math.round(quantity);
+    if (!(sell ? quantity > 0 : amount > 0)) return;
+    // 成交價為必填。
     const price = Number(form.elements.price.value);
     if (!(price > 0)) return;
-    const plan = plans[index];
-    const editingId = editingEntry[index];
-    const sameMonth = plan.entries.filter(e => e.id !== editingId && e.date.slice(0, 7) === date.slice(0, 7)).length;
-    if (editingId) {
-      const entry = plan.entries.find(e => e.id === editingId);
-      if (entry) Object.assign(entry, { date, amount, price });
-    } else {
-      plan.entries.push({ id: newId(), date, amount, price });
+    if (sell && plan.wholeShares && !Number.isInteger(quantity)) {
+      status.className = 'entry-status error';
+      status.textContent = '這個項目設定為整股買進，賣出股數請輸入整數。';
+      return;
     }
-    plan.entries.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+    const editingId = editingEntry[index];
+    const record = sell ? { date, side: 'sell', shares: quantity, price } : { date, amount, price };
+    const nextEntries = editingId
+      ? plan.entries.map(e => (e.id === editingId ? { id: e.id, ...record } : e))
+      : [...plan.entries, { id: newId(), ...record }];
+    // 先試算：賣出股數不可超過當時的庫存
+    if (prices) {
+      const trial = { ...plan, entries: nextEntries };
+      const asset = assetOf(trial);
+      try { simulate(trial, seriesFor(trial, asset), prices.symbols[FX_SYMBOL], asset); } catch (error) {
+        status.className = 'entry-status error';
+        status.textContent = error.message;
+        return;
+      }
+    }
+    const sameMonth = plan.entries.filter(e => e.id !== editingId && e.side !== 'sell' && e.date.slice(0, 7) === date.slice(0, 7)).length;
+    plan.entries = nextEntries.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
     savePlans();
     resetEntryForm(index, card);
     render();
-    card.querySelector('.entry-status').textContent =
-      `${editingId ? '已修改' : '已送出'}：${date} 投入 ${format.money(amount)}${price ? `，成交價 ${format.price(price, assetOf(plan).currency)}` : ''}。${sameMonth ? `（${date.slice(0, 7)} 共有 ${sameMonth + 1} 筆投入）` : ''}`;
+    status.className = 'entry-status hint';
+    const currency = assetOf(plan).currency;
+    status.textContent = sell
+      ? `${editingId ? '已修改' : '已送出'}：${date} 賣出 ${format.shares(quantity, plan.wholeShares)} 股，成交價 ${format.price(price, currency)}。`
+      : `${editingId ? '已修改' : '已送出'}：${date} 投入 ${format.money(amount)}，成交價 ${format.price(price, currency)}。${!sell && sameMonth ? `（${date.slice(0, 7)} 共有 ${sameMonth + 1} 筆投入）` : ''}`;
   });
   card.querySelector('.entry-cancel').addEventListener('click', () => {
     resetEntryForm(index, card);
@@ -343,7 +368,8 @@ function setupEntryForm(index, card) {
   card.querySelector('.entry-quickfill').addEventListener('click', () => {
     const plan = plans[index];
     const asset = assetOf(plan);
-    const last = [...plan.entries].sort((a, b) => (a.date < b.date ? -1 : 1)).at(-1);
+    const selling = form.elements.side.value === 'sell';
+    const last = selling ? null : [...plan.entries].filter(e => e.side !== 'sell').sort((a, b) => (a.date < b.date ? -1 : 1)).at(-1);
     let latest = null;
     if (asset.custom) {
       const q = quoteData?.quotes?.[plan.symbol];
@@ -359,18 +385,34 @@ function setupEntryForm(index, card) {
     card.querySelector('.entry-status').textContent = parts.length
       ? `已帶入${parts.join('、')}，請改成實際成交價後再按「送出」。`
       : '還沒有上一筆投入，也沒有最新收盤價可以帶入。';
-    (last ? form.elements.price : form.elements.amount).focus();
+    if (selling && latest) card.querySelector('.entry-status').textContent = `已帶入成交價 ${format.price(latest.price, asset.currency)}（${latest.date || '最新'} 收盤），請輸入賣出股數並改成實際成交價。`;
+    (last || selling ? (selling ? form.elements.amount : form.elements.price) : form.elements.amount).focus();
   });
+}
+// 買進：輸入金額（新台幣）；賣出：輸入股數
+function updateEntrySide(index, card) {
+  const form = card.querySelector('.entry-form');
+  const sell = form.elements.side.value === 'sell';
+  const plan = plans[index];
+  card.querySelector('.entry-amount-label').textContent = sell ? '賣出股數' : '投入金額（新台幣）';
+  const fractional = sell && !plan.wholeShares; // 碎股（例如 VOO）可輸入小數股數
+  form.elements.amount.step = fractional ? 'any' : '1';
+  form.elements.amount.min = fractional ? '0.0001' : '1'; // step 以 min 為基準，整數時 min 必須是 1
+  form.elements.amount.placeholder = sell ? '例如 100' : '例如 8000';
+  form.elements.amount.inputMode = fractional ? 'decimal' : 'numeric';
+  form.querySelector('.entry-submit').textContent = editingEntry[index] ? '儲存修改' : sell ? '送出賣出' : '送出';
+  card.classList.toggle('entry-selling', sell);
 }
 function resetEntryForm(index, card) {
   const form = card.querySelector('.entry-form');
   editingEntry[index] = null;
   form.elements.date.value = todayString();
+  form.elements.side.value = 'buy';
   form.elements.amount.value = '';
   form.elements.price.value = '';
-  form.querySelector('.entry-submit').textContent = '送出';
   form.querySelector('.entry-cancel').hidden = true;
   card.classList.remove('editing-entry');
+  updateEntrySide(index, card); // 標籤、按鈕文字回到「買進」
 }
 function editEntry(index, id) {
   const card = document.querySelector(`.plan[data-index="${index}"]`);
@@ -379,18 +421,22 @@ function editEntry(index, id) {
   const form = card.querySelector('.entry-form');
   editingEntry[index] = id;
   form.elements.date.value = entry.date;
-  form.elements.amount.value = entry.amount;
+  form.elements.side.value = entry.side === 'sell' ? 'sell' : 'buy';
+  updateEntrySide(index, card);
+  form.elements.amount.value = entry.side === 'sell' ? entry.shares : entry.amount;
   form.elements.price.value = entry.price > 0 ? entry.price : '';
   form.querySelector('.entry-submit').textContent = '儲存修改';
   form.querySelector('.entry-cancel').hidden = false;
   card.classList.add('editing-entry');
-  card.querySelector('.entry-status').textContent = `修改 ${entry.date} 的投入紀錄，完成後按「儲存修改」。`;
+  card.querySelector('.entry-status').className = 'entry-status hint';
+  card.querySelector('.entry-status').textContent = `修改 ${entry.date} 的${entry.side === 'sell' ? '賣出' : '投入'}紀錄，完成後按「儲存修改」。`;
   form.elements.amount.focus();
 }
 function deleteEntry(index, id) {
   const plan = plans[index];
   const entry = plan.entries.find(e => e.id === id);
-  if (!entry || !window.confirm(`確定刪除 ${entry.date} 投入 ${format.money(entry.amount)} 的紀錄？`)) return;
+  const what = entry?.side === 'sell' ? `賣出 ${entry.shares} 股` : `投入 ${format.money(entry?.amount || 0)}`;
+  if (!entry || !window.confirm(`確定刪除 ${entry.date} ${what}的紀錄？`)) return;
   plan.entries = plan.entries.filter(e => e.id !== id);
   const card = document.querySelector(`.plan[data-index="${index}"]`);
   if (editingEntry[index] === id) resetEntryForm(index, card);
@@ -411,9 +457,9 @@ function renderEntryTable(index, element, result) {
   const byId = new Map((result?.transactions || []).filter(t => t.id).map(t => [t.id, t]));
   const rows = [];
   if (plan.initial > 0) rows.push({ id: 'initial', date: plan.startDate, amount: plan.initial, type: '原始投入' });
-  plan.entries.forEach(e => rows.push({ ...e, type: '每月投入' }));
+  plan.entries.forEach(e => rows.push({ ...e, type: e.side === 'sell' ? '賣出' : '每月投入' }));
   rows.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
-  const head = ['投入日期', '投入金額', '操作', '成交價', '買進股數', '手續費', '累計投入', '累計庫存'];
+  const head = ['日期', '投入金額／賣出', '操作', '成交價', '股數', '手續費（含稅）', '持有成本', '累計庫存'];
   const thead = document.createElement('thead');
   const hr = document.createElement('tr');
   head.forEach(h => hr.append(text('th', h)));
@@ -432,7 +478,10 @@ function renderEntryTable(index, element, result) {
     if (editingEntry[index] === row.id) tr.className = 'row-editing';
     // 成交日與投入日期不同（遇假日順延）時一併標示。
     const dateLabel = `${row.date}${row.id === 'initial' ? '（原始投入）' : ''}${t && t.date !== row.date ? `→${t.date.slice(5)}` : ''}`;
-    tr.append(text('td', dateLabel), text('td', format.money(row.amount)));
+    if (row.side === 'sell') tr.classList.add('row-sell');
+    tr.append(text('td', dateLabel), text('td', row.side === 'sell'
+      ? `賣出 ${format.shares(row.shares, whole)} 股${t ? `（得 ${format.money(t.amountTWD)}）` : ''}`
+      : format.money(row.amount)));
     const actions = text('td', '', 'row-actions');
     if (row.id !== 'initial') {
       actions.append(button('修改', 'link-button', () => editEntry(index, row.id)), button('刪除', 'link-button danger', () => deleteEntry(index, row.id)));
@@ -486,7 +535,9 @@ function renderPlan(index) {
     tiles.replaceChildren(
       tile('庫存股數', `${format.shares(r.shares, plan.wholeShares)} 股`, '', `平均成本 ${r.shares ? format.price(r.averageCost, 'TWD') : '—'}`),
       tile('最新收盤價', format.price(r.price, r.currency), '', r.currency === 'USD' ? `匯率 ${r.rate.toFixed(3)}` : r.asOf),
-      tile('累計投入', format.money(r.investedTWD), '', `含手續費 ${format.money(r.feesTWD)}`),
+      r.transactions.some(t => t.type === '賣出')
+        ? tile('持有成本', format.money(r.investedTWD), '', `已實現損益 ${format.signed(r.realizedTWD)}`)
+        : tile('累計投入', format.money(r.investedTWD), '', `含手續費 ${format.money(r.feesTWD)}`),
       tile('目前市值', format.money(r.marketValueTWD), '', r.cashTWD > 0.5 ? `另有現金股息 ${format.money(r.cashTWD)}` : ''),
       tile('總損益', format.signed(r.profitTWD), tone(r.profitTWD), `報酬率 ${format.percent(r.returnRate)}`),
       tile('年化報酬率', format.percent(r.annualized), tone(r.annualized ?? 0), `累計領息 ${format.money(r.dividendsTWD)}`)
@@ -494,10 +545,10 @@ function renderPlan(index) {
     table(txTable, ['日期', '類型', '成交價／每股股息', '股數', '手續費', '金額（新台幣）', '累計庫存'],
       [...r.transactions].reverse().map(t => [
         t.date, t.type,
-        t.type === '配息' ? `${t.price.toFixed(4)}` : format.price(t.price, r.currency),
+        t.type === '配息' ? `${t.price.toFixed(4)}` : t.type === '配股' ? `每股配 ${Number(t.price.toFixed(4))} 股` : format.price(t.price, r.currency),
         t.shares ? format.shares(t.shares, plan.wholeShares) : '—',
         t.feeTWD ? format.money(t.feeTWD) : '—',
-        t.type === '配息' ? `+${format.money(-t.costTWD)}` : format.money(t.costTWD),
+        t.type === '配息' || t.type === '賣出' ? `+${format.money(t.amountTWD)}` : t.type === '配股' ? '—' : format.money(t.costTWD),
         format.shares(t.sharesAfter, plan.wholeShares)
       ]));
   } catch (error) {
@@ -526,8 +577,11 @@ function renderSummary(pairs = currentPairs()) {
   const sum = key => done.reduce((s, r) => s + r[key], 0);
   const invested = sum('investedTWD');
   const total = sum('totalTWD');
-  const profit = total - invested;
+  const realized = sum('realizedTWD');
+  const bought = sum('boughtTWD');
+  const profit = total - invested + realized; // 未實現＋已實現
   const points = combineTimelines(done.map(r => r.timeline));
+  const sold = done.some(r => r.transactions.some(t => t.type === '賣出'));
   // 總損益放大顯示，並附上與上個月比較的損益變化
   const change = monthChange(points);
   const hero = tile('總損益', format.signed(profit), `${tone(profit)} tile-hero`,
@@ -535,11 +589,14 @@ function renderSummary(pairs = currentPairs()) {
   if (change) hero.querySelector('.tile-sub').classList.add(tone(change.profitChange) || 'flat');
   summary.replaceChildren(
     hero,
-    tile('累計投入', format.money(invested)),
+    tile(sold ? '持有成本' : '累計投入', format.money(invested), '', sold ? `累計買進 ${format.money(bought)}` : ''),
     tile('資產總值', format.money(total), '', '市值＋現金股息'),
-    tile('報酬率', format.percent(invested ? profit / invested : 0), tone(profit), '總損益 ÷ 累計投入'),
-    tile('累計領息', format.money(sum('dividendsTWD')), '', '已扣預扣稅')
+    tile('報酬率', format.percent(bought ? profit / bought : 0), tone(profit), sold ? '總損益 ÷ 累計買進' : '總損益 ÷ 累計投入'),
+    tile('累計領息', format.money(sum('dividendsTWD')), '', '已扣預扣稅'),
+    ...(sold ? [tile('已實現損益', format.signed(realized), tone(realized), '賣出所得 − 賣出部分的成本'),
+      tile('未實現損益', format.signed(total - invested), tone(total - invested), '目前持有部分')] : [])
   );
+  renderRebalance(pairs);
   // 目標預估：最近 6 個月的平均每月投入，年報酬取各項目年化報酬（依資產加權），限制在 0%～8% 以免過度樂觀
   const transactions = done.flatMap(r => r.transactions);
   const weighted = done.filter(r => Number.isFinite(r.annualized) && r.totalTWD > 0);
@@ -551,7 +608,7 @@ function renderSummary(pairs = currentPairs()) {
   renderUpcoming(pairs);
   renderChart($('#chart'), $('#tooltip'), points, format);
   table($('#timeline-table'), ['月份', '累計投入', '資產總值', '損益'],
-    [...points].reverse().map(p => [p.date.slice(0, 7), format.money(p.investedTWD), format.money(p.totalTWD), format.signed(p.totalTWD - p.investedTWD)]));
+    [...points].reverse().map(p => [p.date.slice(0, 7), format.money(p.investedTWD), format.money(p.totalTWD), format.signed(p.totalTWD - p.investedTWD + (p.realizedTWD || 0))]));
 }
 
 function render() {
@@ -612,6 +669,86 @@ function renderGoal(total, estimate = null) {
     box.append(text('span', `${eta}僅供參考，實際依市場漲跌。`, 'goal-eta'));
   }
 }
+
+// ---------- 目標配置與每月分配建議（個人模式） ----------
+function loadTargets() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(TARGETS_KEY));
+    return saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : {};
+  } catch { return {}; }
+}
+function saveTargets(all) {
+  try { localStorage.setItem(TARGETS_KEY, JSON.stringify(all)); } catch { /* 忽略 */ }
+}
+let rebalancePairs = [];
+function renderRebalance(pairs) {
+  const box = $('#rebalance');
+  box.hidden = people.family || !plans.length;
+  if (box.hidden) return;
+  rebalancePairs = pairs;
+  const mine = loadTargets()[String(people.current)] || {};
+  const values = new Map(pairs.map(p => [p.plan.symbol, p.result.marketValueTWD]));
+  const totalValue = [...values.values()].reduce((s, v) => s + v, 0);
+  const symbols = [...new Set(plans.map(p => p.symbol))];
+  const inputs = $('#target-inputs');
+  // 正在輸入時不重畫，避免游標跳走
+  if (!inputs.contains(document.activeElement) || inputs.dataset.symbols !== symbols.join(',')) {
+    inputs.dataset.symbols = symbols.join(',');
+    inputs.replaceChildren(...symbols.map(symbol => {
+      const label = text('label', '', 'target-row');
+      const input = document.createElement('input');
+      input.type = 'number';
+      input.min = '0';
+      input.max = '100';
+      input.step = 'any';
+      input.inputMode = 'decimal';
+      input.value = mine[symbol] ?? '';
+      input.placeholder = '0';
+      input.dataset.symbol = symbol;
+      input.setAttribute('aria-label', `${labelOf(symbol)} 目標比例（%）`);
+      input.addEventListener('input', saveTargetInputs);
+      const now = totalValue ? (values.get(symbol) || 0) / totalValue : 0;
+      label.append(text('span', labelOf(symbol), 'target-name'), text('span', `目前 ${share(now)}`, 'target-now'), input, text('span', '%', 'target-unit'));
+      return label;
+    }));
+  }
+  updateTargetSum();
+}
+function saveTargetInputs() {
+  const all = loadTargets();
+  const mine = {};
+  document.querySelectorAll('#target-inputs input').forEach(input => {
+    const v = Number(input.value);
+    if (input.value !== '' && v >= 0) mine[input.dataset.symbol] = v;
+  });
+  all[String(people.current)] = mine;
+  saveTargets(all);
+  updateTargetSum();
+  $('#rebalance-result').replaceChildren();
+}
+function updateTargetSum() {
+  const mine = loadTargets()[String(people.current)] || {};
+  const sumPct = Object.values(mine).reduce((s, v) => s + (Number(v) || 0), 0);
+  const el = $('#target-sum');
+  el.className = Math.abs(sumPct - 100) < 0.01 || !sumPct ? 'hint' : 'error';
+  el.textContent = !sumPct ? '尚未設定目標比例。' : `目標比例合計 ${Number(sumPct.toFixed(2))}%${Math.abs(sumPct - 100) < 0.01 ? '' : '（不是 100%，計算時會依比例換算）'}`;
+}
+$('#rebalance-form').addEventListener('submit', event => {
+  event.preventDefault();
+  const amount = Math.round(Number($('#rebalance-form').elements.amount.value));
+  const result = $('#rebalance-result');
+  const mine = loadTargets()[String(people.current)] || {};
+  if (!(amount > 0)) { result.replaceChildren(text('li', '請輸入這次要投入的總金額。', 'error')); return; }
+  if (!Object.values(mine).some(v => v > 0)) { result.replaceChildren(text('li', '請先在上方設定各項目的目標比例。', 'error')); return; }
+  const current = rebalancePairs.map(p => ({ symbol: p.plan.symbol, value: p.result.marketValueTWD }));
+  const rows = allocateContribution(current, mine, amount).filter(r => r.amount > 0 || r.target > 0);
+  result.replaceChildren(...rows.map(r => {
+    const li = text('li', '');
+    li.append(text('span', labelOf(r.symbol), 'rebalance-name'), text('strong', r.amount ? format.money(r.amount) : '本次不用買', 'rebalance-amount'),
+      text('span', `目前 ${share(r.before)} → 投入後 ${share(r.after)}（目標 ${share(r.target)}）`, 'rebalance-detail'));
+    return li;
+  }), text('li', '整股買進時實際金額依股價略有差異；建議以市值計算，不含現金股息。', 'hint rebalance-note'));
+});
 
 // ---------- 年度報表 ----------
 function renderYearly(points, dividendTxs) {
@@ -771,19 +908,19 @@ function renderFamily() {
   const familyTable = $('#family-table');
   if (!groups.length) { familyTable.replaceChildren(); return; }
   const totals = groups.map(g => {
-    const invested = g.results.reduce((s, r) => s + r.investedTWD, 0);
-    const total = g.results.reduce((s, r) => s + r.totalTWD, 0);
-    return { name: g.name, invested, total };
+    const sumOf = key => g.results.reduce((s, r) => s + r[key], 0);
+    return { name: g.name, invested: sumOf('investedTWD'), total: sumOf('totalTWD'), realized: sumOf('realizedTWD'), bought: sumOf('boughtTWD') };
   });
-  const all = { name: '全家合計', invested: totals.reduce((s, t) => s + t.invested, 0), total: totals.reduce((s, t) => s + t.total, 0) };
+  const add = key => totals.reduce((s, t) => s + t[key], 0);
+  const all = { name: '全家合計', invested: add('invested'), total: add('total'), realized: add('realized'), bought: add('bought') };
   table(familyTable, ['投資人', '累計投入', '資產總值', '總損益', '報酬率'], [...totals, all].map(t => {
-    const profit = t.total - t.invested;
-    return [t.name, format.money(t.invested), format.money(t.total), format.signed(profit), format.percent(t.invested ? profit / t.invested : 0)];
+    const profit = t.total - t.invested + t.realized;
+    return [t.name, format.money(t.invested), format.money(t.total), format.signed(profit), format.percent(t.bought ? profit / t.bought : 0)];
   }));
   familyTable.querySelectorAll('tbody tr').forEach((tr, i) => {
     tr.dataset.person = i < totals.length ? String(i) : 'family';
     const t = [...totals, all][i];
-    const tn = tone(t.total - t.invested);
+    const tn = tone(t.total - t.invested + t.realized);
     if (tn) [3, 4].forEach(c => tr.children[c].classList.add(tn));
   });
 }

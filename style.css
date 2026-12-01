@@ -207,7 +207,7 @@ body { padding-bottom: calc(76px + env(safe-area-inset-bottom)); }
 /* 每月投入 */
 .plan h3 { margin: 24px 0 4px; font-size: 1.05rem; padding-top: 16px; border-top: 1px solid var(--border); }
 .plan .section-heading + h3 { border-top: 0; padding-top: 0; margin-top: 8px; }
-.entry-grid { display: grid; grid-template-columns: 1fr 1fr 1fr auto; gap: 14px; align-items: end; margin-top: 8px; }
+.entry-grid { display: grid; grid-template-columns: auto 1fr 1fr 1fr auto; gap: 14px; align-items: end; margin-top: 8px; }
 .entry-buttons { display: flex; gap: 8px; }
 .entry-buttons button { min-width: 96px; }
 .entry-status { min-height: 1.6em; }
@@ -257,7 +257,7 @@ th { position: sticky; top: 0; background: var(--surface); color: var(--ink-2); 
 .notes { padding-left: 1.2em; color: var(--ink-2); font-size: .9rem; }
 footer { text-align: center; margin-top: 28px; color: var(--ink); }
 
-@media (max-width: 760px) { .grid { grid-template-columns: 1fr 1fr; } .entry-grid { grid-template-columns: 1fr 1fr; } .entry-grid label:nth-child(3) { grid-column: 1 / -1; } .entry-buttons { grid-column: 1 / -1; } .entry-buttons button { flex: 1; } }
+@media (max-width: 760px) { .grid { grid-template-columns: 1fr 1fr; } .entry-grid { grid-template-columns: 1fr 1fr; } .entry-buttons { grid-column: 1 / -1; } .entry-buttons button { flex: 1; } }
 @media (max-width: 580px) {
   main { padding: 24px 16px; }
   .panel { padding: 18px; border-radius: 14px; }
@@ -362,3 +362,24 @@ footer { text-align: center; margin-top: 28px; color: var(--ink); }
   .yearly-wide { display: none; }
   .yearly-cards { display: grid; }
 }
+
+/* ---------- 賣出紀錄 ---------- */
+.entry-selling .entry-form { border-color: var(--down); }
+.entry-selling .entry-submit { background: var(--down); }
+tr.row-sell td:nth-child(2) { color: var(--down); font-weight: 650; }
+
+/* ---------- 目標配置與每月分配建議 ---------- */
+.rebalance { margin-top: 16px; }
+.rebalance summary { cursor: pointer; font-weight: 700; }
+.target-inputs { display: grid; gap: 8px; margin: 10px 0 4px; }
+.target-row { display: grid; grid-template-columns: minmax(0, 1fr) auto 5.5em auto; align-items: center; gap: 8px; font-size: .9rem; }
+.target-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.target-now { color: var(--ink-2); font-size: .8rem; font-variant-numeric: tabular-nums; }
+.target-row input { width: 100%; text-align: right; }
+.rebalance-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 12px; margin-top: 8px; }
+.rebalance-form label { display: grid; gap: 4px; font-size: .9rem; }
+.rebalance-result { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 8px; }
+.rebalance-result li:not(.hint):not(.error) { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 8px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 12px; }
+.rebalance-name { font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rebalance-amount { text-align: right; font-variant-numeric: tabular-nums; color: var(--accent); }
+.rebalance-detail { grid-column: 1 / -1; color: var(--ink-2); font-size: .8rem; }

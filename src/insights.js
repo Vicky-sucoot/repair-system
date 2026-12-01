@@ -45,7 +45,7 @@ export function monthChange(points) {
   if (!Array.isArray(points) || points.length < 2) return null;
   const last = points.at(-1);
   const prev = points.at(-2);
-  const profit = p => p.totalTWD - p.investedTWD;
+  const profit = p => p.totalTWD - p.investedTWD + (p.realizedTWD || 0); // 含已實現損益
   return { profitChange: profit(last) - profit(prev), month: last.date.slice(0, 7), prevMonth: prev.date.slice(0, 7) };
 }
 
@@ -56,7 +56,7 @@ export function hasRecords(plans) {
 
 /** month（YYYY-MM）內是否有每月投入；原始投入日期在該月也算。 */
 export function hasEntryInMonth(plans, month) {
-  return plans.some(p => (p.entries || []).some(e => e.date?.startsWith(month)) || (p.initial > 0 && p.startDate?.startsWith(month)));
+  return plans.some(p => (p.entries || []).some(e => e.side !== 'sell' && e.date?.startsWith(month)) || (p.initial > 0 && p.startDate?.startsWith(month)));
 }
 
 /** 備份提醒：有紀錄且從未備份或已超過 days 天。 */
@@ -85,7 +85,7 @@ export function transactionsCsv(rows) {
   const lines = rows.map(({ person, symbol, name, currency, tx }) => [
     person, symbol.replace(/\.TW$/, ''), name, tx.date, tx.type,
     round(tx.price, 4), currency === 'USD' ? 'USD' : 'TWD', currency === 'USD' ? round(tx.rate, 4) : '',
-    round(tx.shares, 4), round(tx.type === '配息' ? tx.amountTWD : tx.costTWD, 0), round(tx.feeTWD, 0), round(tx.sharesAfter, 4),
+    round(tx.shares, 4), round(['配息', '賣出', '配股'].includes(tx.type) ? tx.amountTWD : tx.costTWD, 0), round(tx.feeTWD, 0), round(tx.sharesAfter, 4),
   ].map(cell).join(','));
   return `﻿${[CSV_HEAD.join(','), ...lines].join('\r\n')}\r\n`;
 }
@@ -138,14 +138,45 @@ export function yearlyReport(points, dividendTxs = []) {
   for (const p of points) yearEnd.set(p.date.slice(0, 4), p);
   const dividends = new Map();
   for (const t of dividendTxs) dividends.set(t.date.slice(0, 4), (dividends.get(t.date.slice(0, 4)) || 0) + t.amountTWD);
-  let prev = { investedTWD: 0, totalTWD: 0 };
+  let prev = { investedTWD: 0, totalTWD: 0, realizedTWD: 0 };
   return [...yearEnd.keys()].sort().map(year => {
     const end = yearEnd.get(year);
     const invested = end.investedTWD - prev.investedTWD;
-    const profit = end.totalTWD - prev.totalTWD - invested;
+    // 當年淨投入＝持有成本的變化（買進增加、賣出依平均成本減少）；損益另加當年的已實現損益
+    const profit = end.totalTWD - prev.totalTWD - invested + ((end.realizedTWD || 0) - (prev.realizedTWD || 0));
     const base = prev.totalTWD + invested / 2;
     const row = { year, invested, dividends: dividends.get(year) || 0, endTotal: end.totalTWD, endInvested: end.investedTWD, profit, returnRate: base > 0 ? profit / base : 0, asOf: end.date };
     prev = end;
     return row;
   });
+}
+
+/**
+ * 目標配置的每月分配建議：current 為 [{ symbol, value }]（各標的目前市值），targets 為 { 標的: 百分比 }，amount 為這次要投入的總金額。
+ * 先補足低於目標的標的（依缺口比例分配），缺口都補滿後的餘額依目標比例分配。金額取整數元，零頭給建議金額最大的標的。
+ * 回傳 [{ symbol, amount, before, after, target }]（before／after／target 為占比 0～1），沒有有效目標時回傳 []。
+ */
+export function allocateContribution(current, targets, amount) {
+  const pcts = Object.entries(targets || {}).filter(([, p]) => p > 0);
+  const sumPct = pcts.reduce((s, [, p]) => s + p, 0);
+  if (!sumPct || !(amount > 0)) return [];
+  const target = new Map(pcts.map(([s, p]) => [s, p / sumPct]));
+  const value = new Map(current.map(c => [c.symbol, Math.max(0, c.value || 0)]));
+  for (const s of target.keys()) if (!value.has(s)) value.set(s, 0);
+  const totalBefore = [...value.values()].reduce((s, v) => s + v, 0);
+  const totalAfter = totalBefore + amount;
+  const need = new Map([...target].map(([s, t]) => [s, Math.max(0, t * totalAfter - value.get(s))]));
+  const needSum = [...need.values()].reduce((s, v) => s + v, 0);
+  const alloc = new Map([...target.keys()].map(s => [s, needSum >= amount
+    ? amount * need.get(s) / needSum
+    : need.get(s) + (amount - needSum) * target.get(s)]));
+  // 取整數，零頭補到最大的一筆
+  const rounded = new Map([...alloc].map(([s, a]) => [s, Math.floor(a)]));
+  const rest = amount - [...rounded.values()].reduce((s, v) => s + v, 0);
+  const biggest = [...alloc].sort((a, b) => b[1] - a[1])[0][0];
+  rounded.set(biggest, rounded.get(biggest) + rest);
+  return [...value.keys()].map(symbol => {
+    const add = rounded.get(symbol) || 0;
+    return { symbol, amount: add, before: totalBefore ? value.get(symbol) / totalBefore : 0, after: (value.get(symbol) + add) / totalAfter, target: target.get(symbol) || 0 };
+  }).sort((a, b) => b.amount - a.amount || b.target - a.target);
 }
