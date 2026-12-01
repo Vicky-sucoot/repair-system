@@ -1,0 +1,25 @@
+name: probe voo and actions
+on:
+  push:
+    branches: [claude/affectionate-volta-na1we6]
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: |
+          UA='Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130 Safari/537.36'
+          T=$(date +%s); F=$((T-86400*10)); F2=$((T-86400*400))
+          for s in USS:VOO:STOCK USS:VOO:ETF US:VOO:STOCK USS:SPY:STOCK USS:AAPL:STOCK; do
+            echo "=== $s"; curl -sS -m 20 -A "$UA" "https://ws.api.cnyes.com/ws/api/v1/charting/history?symbol=$s&resolution=D&quote=1&from=$T&to=$F" | head -c 500; echo; done
+          echo "=== long range"; curl -sS -m 20 -A "$UA" "https://ws.api.cnyes.com/ws/api/v1/charting/history?symbol=USS:VOO:STOCK&resolution=D&from=$T&to=$F2" | python3 -c "import json,sys;d=json.load(sys.stdin)['data'];print(len(d.get('t',[])))" || true
+          echo "=== search"; curl -sS -m 20 -A "$UA" "https://ws.api.cnyes.com/ws/api/v1/universal/quote?q=VOO" | head -c 600; echo
+          curl -sS -m 20 -A "$UA" "https://ess.api.cnyes.com/ess/api/v1/search/stock?q=VOO" | head -c 600; echo
+          node --version; python --version
