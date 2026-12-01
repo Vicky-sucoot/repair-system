@@ -1,6 +1,7 @@
 import { ASSETS, FX_SYMBOL, MARKET_DEFAULTS, simulate, combineTimelines, syntheticSeries } from './dca.js';
 import { renderChart } from './chart.js';
 import { buildBackup, parseBackup, restoreBackup, backupFileName } from './backup.js';
+import { parseGoal, goalProgress, allocation, monthChange, hasRecords, hasEntryInMonth, backupDue, monthTw, transactionsCsv } from './insights.js';
 
 const STORAGE_KEY = 'dca-tracker-plans-v2';
 const SELECTED_KEY = 'dca-tracker-selected-plan';
@@ -8,6 +9,8 @@ const LEGACY_KEY = 'dca-tracker-plans-v1';
 // 多位投資人：各自的投資項目與投入紀錄分開儲存。第 1 位沿用原本的儲存位置，舊資料歸給第 1 位。
 const PEOPLE_KEY = 'dca-tracker-people';
 const PEOPLE_COUNT = 3;
+const GOALS_KEY = 'dca-tracker-goals';          // 存錢目標：{ '0': 金額, '1': …, family: … }
+const LAST_BACKUP_KEY = 'dca-tracker-last-backup'; // 上次匯出備份的時間
 const people = loadPeople();
 const planKey = (person = people.current) => (person === 0 ? STORAGE_KEY : `${STORAGE_KEY}-person${person + 1}`);
 const selectedKey = (person = people.current) => (person === 0 ? SELECTED_KEY : `${SELECTED_KEY}-person${person + 1}`);
@@ -478,41 +481,175 @@ function renderSummary(done = results.filter(Boolean)) {
     summary.replaceChildren(text('p', prices ? '尚無可計算的方案。' : '等待股價資料…', 'hint'));
     renderChart($('#chart'), $('#tooltip'), [], format);
     $('#timeline-table').replaceChildren();
+    renderGoal(null);
+    renderAllocation([]);
     return;
   }
   const sum = key => done.reduce((s, r) => s + r[key], 0);
   const invested = sum('investedTWD');
   const total = sum('totalTWD');
   const profit = total - invested;
+  const points = combineTimelines(done.map(r => r.timeline));
+  // 總損益放大顯示，並附上與上個月比較的損益變化
+  const change = monthChange(points);
+  const hero = tile('總損益', format.signed(profit), `${tone(profit)} tile-hero`,
+    change ? `較上月 ${format.signed(change.profitChange)}（${Number(change.prevMonth.slice(5))} 月→${Number(change.month.slice(5))} 月）` : '');
+  if (change) hero.querySelector('.tile-sub').classList.add(tone(change.profitChange) || 'flat');
   summary.replaceChildren(
+    hero,
     tile('累計投入', format.money(invested)),
     tile('資產總值', format.money(total), '', '市值＋現金股息'),
-    tile('總損益', format.signed(profit), tone(profit), `報酬率 ${format.percent(invested ? profit / invested : 0)}`),
+    tile('報酬率', format.percent(invested ? profit / invested : 0), tone(profit), '總損益 ÷ 累計投入'),
     tile('累計領息', format.money(sum('dividendsTWD')), '', '已扣預扣稅')
   );
-  const points = combineTimelines(done.map(r => r.timeline));
+  renderGoal(total);
+  renderAllocation(done.map(r => ({ symbol: r.symbol, label: labelOf(r.symbol), value: r.totalTWD })));
   renderChart($('#chart'), $('#tooltip'), points, format);
   table($('#timeline-table'), ['月份', '累計投入', '資產總值', '損益'],
     [...points].reverse().map(p => [p.date.slice(0, 7), format.money(p.investedTWD), format.money(p.totalTWD), format.signed(p.totalTWD - p.investedTWD)]));
 }
 
 function render() {
-  if (people.family) { renderFamily(); return; }
-  plans.forEach((_, i) => renderPlan(i));
-  renderSummary();
+  if (people.family) renderFamily();
+  else {
+    plans.forEach((_, i) => renderPlan(i));
+    renderSummary();
+  }
+  renderReminders();
 }
 
+// ---------- 存錢目標 ----------
+const goalKey = () => (people.family ? 'family' : String(people.current));
+function loadGoals() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(GOALS_KEY));
+    return saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : {};
+  } catch { return {}; }
+}
+function renderGoal(total) {
+  const box = $('#goal');
+  const goal = Number(loadGoals()[goalKey()]) || null;
+  const button = text('button', goal ? '修改目標' : '設定存錢目標', 'link-button goal-button');
+  button.type = 'button';
+  button.addEventListener('click', editGoal);
+  if (!goal) {
+    box.replaceChildren(text('span', '還沒有設定存錢目標。', 'hint'), button);
+    return;
+  }
+  const progress = goalProgress(total ?? 0, goal);
+  const head = text('div', '', 'goal-head');
+  head.append(text('strong', `存錢目標 ${format.money(goal)}`), button);
+  const bar = text('div', '', 'goal-bar');
+  bar.setAttribute('role', 'progressbar');
+  bar.setAttribute('aria-label', '存錢目標達成率');
+  bar.setAttribute('aria-valuemin', '0');
+  bar.setAttribute('aria-valuemax', '100');
+  bar.setAttribute('aria-valuenow', String(Math.min(100, Math.round(progress.ratio * 100))));
+  const fill = text('span', '', 'goal-fill');
+  fill.style.width = `${Math.min(100, progress.ratio * 100)}%`;
+  bar.append(fill);
+  const note = progress.reached
+    ? `已達成目標！資產總值 ${format.money(total)}（${share(progress.ratio)}）`
+    : `已達成 ${share(progress.ratio)}・還差 ${format.money(progress.remaining)}`;
+  box.replaceChildren(head, bar, text('span', note, `goal-note${progress.reached ? ' reached' : ''}`));
+}
+function editGoal() {
+  const goals = loadGoals();
+  const who = people.family ? '全家' : people.names[people.current];
+  const current = goals[goalKey()];
+  const input = window.prompt(`請輸入「${who}」的存錢目標（資產總值），例如 100萬 或 1000000；留空可取消目標。`, current ? String(current) : '');
+  if (input === null) return;
+  const value = parseGoal(input);
+  const message = $('#person-message');
+  if (Number.isNaN(value)) { message.className = 'error'; message.textContent = '目標金額看不懂，請輸入數字，例如 100萬 或 1000000。'; return; }
+  if (value) goals[goalKey()] = value; else delete goals[goalKey()];
+  try { localStorage.setItem(GOALS_KEY, JSON.stringify(goals)); } catch { /* 忽略 */ }
+  message.className = 'hint';
+  message.textContent = value ? `已設定「${who}」的存錢目標 ${format.money(value)}。` : `已取消「${who}」的存錢目標。`;
+  render();
+}
+
+// ---------- 資產配置（分段長條＋清單；顏色跟著標的固定，不跟排名） ----------
+const share = v => `${(v * 100).toFixed(1)}%`; // 占比、達成率（不加正負號）
+const ALLOC_COLORS = 6; // 顏色在 CSS（--alloc-1～6，淺色／深色模式各一組），「其他」為灰色
+function labelOf(symbol) {
+  if (ASSETS[symbol]) return `${ASSETS[symbol].short} ${ASSETS[symbol].name}`;
+  const name = quoteData?.quotes?.[symbol]?.[0] || plans.find(p => p.symbol === symbol)?.name;
+  return name ? `${symbol} ${name}` : symbol;
+}
+const fixedOrder = symbol => ({ '0050.TW': '0', VOO: '1' }[symbol] ?? `2${symbol}`);
+function renderAllocation(items) {
+  const box = $('#allocation');
+  const { total, parts } = allocation(items, ALLOC_COLORS);
+  if (!parts.length) { box.hidden = true; return; }
+  box.hidden = false;
+  const slots = new Map(parts.filter(p => p.symbol !== 'other').map(p => p.symbol)
+    .sort((a, b) => (fixedOrder(a) < fixedOrder(b) ? -1 : 1)).map((s, i) => [s, i + 1]));
+  const colorOf = p => (p.symbol === 'other' ? 'var(--alloc-other)' : `var(--alloc-${slots.get(p.symbol)})`);
+  const bar = $('#alloc-bar');
+  bar.setAttribute('aria-label', `資產配置：${parts.map(p => `${p.label} ${share(p.share)}`).join('、')}`);
+  bar.replaceChildren(...parts.map(p => {
+    const seg = text('span', '', 'alloc-seg');
+    seg.style.flexGrow = String(p.share);
+    seg.style.background = colorOf(p);
+    seg.title = `${p.label}：${format.money(p.value)}（${share(p.share)}）`;
+    return seg;
+  }));
+  $('#alloc-list').replaceChildren(...parts.map(p => {
+    const li = text('li', '');
+    const swatch = text('span', '', 'alloc-swatch');
+    swatch.style.background = colorOf(p);
+    li.append(swatch, text('span', p.label, 'alloc-name'), text('span', format.money(p.value), 'alloc-value'), text('span', share(p.share), 'alloc-share'));
+    return li;
+  }));
+  $('#alloc-total').textContent = `合計 ${format.money(total)}`;
+}
+
+// ---------- 提醒：本月尚未投入、太久沒備份 ----------
+const savedPlans = person => { try { return localStorage.getItem(planKey(person)) != null; } catch { return false; } };
+function renderReminders() {
+  const month = monthTw();
+  const monthNo = Number(month.slice(5));
+  const missing = people.names.filter((_, i) => savedPlans(i) && (() => {
+    const list = i === people.current && !people.family ? plans : loadPlans(i);
+    return hasRecords(list) && !hasEntryInMonth(list, month);
+  })());
+  const monthBox = $('#month-reminder');
+  if (people.family) {
+    monthBox.hidden = !missing.length;
+    monthBox.textContent = `本月（${monthNo} 月）尚未記錄投入：${missing.join('、')}。`;
+  } else {
+    const me = missing.includes(people.names[people.current]);
+    monthBox.hidden = !me;
+    monthBox.textContent = `本月（${monthNo} 月）還沒有記錄投入，記得在下方「每月投入」輸入日期、金額與成交價。`;
+  }
+  let last = null;
+  try { last = localStorage.getItem(LAST_BACKUP_KEY); } catch { /* 忽略 */ }
+  const due = backupDue(last);
+  const anyRecords = people.names.some((_, i) => savedPlans(i) && hasRecords(loadPlans(i)));
+  const banner = $('#backup-reminder');
+  banner.hidden = !(anyRecords && due.due);
+  $('#backup-reminder-text').textContent = due.days == null
+    ? '還沒有備份過投資紀錄。紀錄只存在這台裝置，建議現在匯出備份。'
+    : `距離上次備份已經 ${due.days} 天，建議再匯出一次備份。`;
+}
+$('#backup-reminder-go').addEventListener('click', () => $('#backup-title').scrollIntoView({ behavior: 'smooth', block: 'start' }));
+
 // 全家合計：讀取三位投資人的紀錄分別試算，總覽為全部加總，下方列出每個人的小計。
-function renderFamily() {
-  const groups = prices ? people.names.map((name, person) => ({
-    name,
-    results: loadPlans(person).map(plan => {
+function computeFamily() {
+  return prices ? people.names.map((name, person) => {
+    const list = loadPlans(person);
+    const all = list.map(plan => {
       try {
         const asset = assetOf(plan);
         return simulate(plan, seriesFor(plan, asset), prices.symbols[FX_SYMBOL], asset);
       } catch { return null; }
-    }).filter(Boolean),
-  })) : [];
+    });
+    return { name, plans: list, all, results: all.filter(Boolean) };
+  }) : [];
+}
+function renderFamily() {
+  const groups = computeFamily();
   renderSummary(groups.flatMap(g => g.results));
   const familyTable = $('#family-table');
   if (!groups.length) { familyTable.replaceChildren(); return; }
@@ -679,30 +816,53 @@ function backupMessage(text, error = false) {
   message.className = error ? 'error' : 'hint';
   message.textContent = text;
 }
-$('#backup-export').addEventListener('click', async () => {
-  let backup;
-  try { backup = buildBackup(localStorage); } catch { backupMessage('無法讀取這台裝置的紀錄（可能是無痕模式）。', true); return; }
-  const name = backupFileName();
-  const file = new File([JSON.stringify(backup)], name, { type: 'application/json' });
-  // 手機優先用分享選單（可存到「檔案」、雲端硬碟或傳到 LINE）；電腦直接下載
+// 手機優先用分享選單（可存到「檔案」、雲端硬碟或傳到 LINE）；電腦直接下載。回傳 'shared'／'downloaded'／'cancelled'。
+async function saveFile(file) {
   if (window.matchMedia('(pointer: coarse)').matches && navigator.canShare?.({ files: [file] })) {
     try {
-      await navigator.share({ files: [file], title: name });
-      backupMessage(`已匯出備份「${name}」，請妥善保存。`);
-      return;
+      await navigator.share({ files: [file], title: file.name });
+      return 'shared';
     } catch (error) {
-      if (error.name === 'AbortError') { backupMessage('已取消匯出。'); return; }
+      if (error.name === 'AbortError') return 'cancelled';
     }
   }
   const url = URL.createObjectURL(file);
   const link = document.createElement('a');
   link.href = url;
-  link.download = name;
+  link.download = file.name;
   document.body.append(link);
   link.click();
   link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 10000);
-  backupMessage(`已下載備份「${name}」，請存到雲端硬碟或傳給自己保存。`);
+  return 'downloaded';
+}
+$('#backup-export').addEventListener('click', async () => {
+  let backup;
+  try { backup = buildBackup(localStorage); } catch { backupMessage('無法讀取這台裝置的紀錄（可能是無痕模式）。', true); return; }
+  const name = backupFileName();
+  const how = await saveFile(new File([JSON.stringify(backup)], name, { type: 'application/json' }));
+  if (how === 'cancelled') { backupMessage('已取消匯出。'); return; }
+  try { localStorage.setItem(LAST_BACKUP_KEY, new Date().toISOString()); } catch { /* 忽略 */ }
+  backupMessage(how === 'shared' ? `已匯出備份「${name}」，請妥善保存。` : `已下載備份「${name}」，請存到雲端硬碟或傳給自己保存。`);
+  renderReminders();
+});
+// 匯出交易明細（CSV，Excel 可直接開啟）：個人模式為目前的人，全家模式為三個人
+$('#export-csv').addEventListener('click', async () => {
+  if (!prices) { backupMessage('股價資料尚未載入，請稍後再試。', true); return; }
+  const groups = people.family ? computeFamily()
+    : [{ name: people.names[people.current], plans, all: plans.map((_, i) => results[i]) }];
+  const rows = groups.flatMap(g => g.plans.flatMap((plan, i) => {
+    const r = g.all[i];
+    if (!r) return [];
+    const asset = assetOf(plan);
+    return r.transactions.map(tx => ({ person: g.name, symbol: plan.symbol, name: asset.name, currency: asset.currency, tx }));
+  })).sort((a, b) => (a.person === b.person ? (a.tx.date < b.tx.date ? -1 : a.tx.date > b.tx.date ? 1 : 0) : 0));
+  if (!rows.length) { backupMessage('目前沒有交易紀錄可以匯出。', true); return; }
+  const day = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10); // 台灣日期
+  const name = `qianjin-transactions-${people.family ? 'family' : `person${people.current + 1}`}-${day}.csv`;
+  const how = await saveFile(new File([transactionsCsv(rows)], name, { type: 'text/csv' }));
+  if (how === 'cancelled') { backupMessage('已取消匯出。'); return; }
+  backupMessage(`已匯出 ${people.family ? '全家' : people.names[people.current]} 的 ${rows.length} 筆交易明細「${name}」，可用 Excel 或 Google 試算表開啟。`);
 });
 $('#backup-import').addEventListener('click', () => $('#backup-file').click());
 $('#backup-file').addEventListener('change', async event => {

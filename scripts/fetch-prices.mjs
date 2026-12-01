@@ -176,6 +176,27 @@ async function fetchGold() {
   return { name: '美元黃金期貨（近月結算價）', source: '臺灣期貨交易所', series };
 }
 
+// ---------- VOO：股價用鉅亨網（robots.txt 未禁止），與既有歷史合併 ----------
+// 第一次（沒有歷史資料）才用 Yahoo 回補；配息鉅亨網沒有提供，仍嘗試從 Yahoo 補，失敗時沿用舊的配息紀錄。
+async function fetchVoo(prev) {
+  const stored = zip(prev);
+  if (stored.length < 20) return fetchYahoo('VOO');
+  const behind = Math.ceil((Date.now() - Date.parse(stored.at(-1)[0])) / 86400000);
+  const points = parseCnyesHistory(await request(cnyesHistoryUrl('USS:VOO:STOCK', Math.min(behind + 10, 380)), { minInterval: 1500 }));
+  if (!points.length) throw new Error('鉅亨網沒有 VOO 資料');
+  const merged = merge(stored, points);
+  const dividendMap = new Map(prev.dividends || []);
+  try {
+    const yahoo = await fetchYahoo('VOO', 400);
+    for (const [date, amount] of yahoo.dividends) dividendMap.set(date, amount);
+  } catch (error) {
+    console.error(`VOO 配息（Yahoo）更新失敗，沿用舊的配息紀錄：${error.message}`);
+  }
+  const dividends = [...dividendMap.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1));
+  const last = merged.at(-1);
+  return { ...unzip(merged), dividends, source: 'cnyes', last: { price: last[1], time: `${last[0]}T16:00:00-05:00` } };
+}
+
 // ---------- 台指期夜盤：期交所 ----------
 async function fetchNightSession() {
   const end = new Date(Date.now() + 8 * 3600000); // 台灣日期
@@ -198,12 +219,12 @@ try { previous = JSON.parse(await readFile(output, 'utf8')); } catch { /* 第一
 
 const data = {
   updatedAt: new Date().toISOString(),
-  source: '臺灣證券交易所（0050、加權指數）、臺灣期貨交易所（匯率、夜盤、黃金）、鉅亨網（費城半導體）、Yahoo Finance（VOO）',
+  source: '臺灣證券交易所（0050、加權指數）、臺灣期貨交易所（匯率、夜盤、黃金）、鉅亨網（VOO、費城半導體）、Yahoo Finance（VOO 配息）',
   symbols: {}, indices: {},
 };
 const jobs = [
   ['symbols', '0050.TW', () => fetch0050(previous.symbols?.['0050.TW'])],
-  ['symbols', 'VOO', () => fetchYahoo('VOO')],
+  ['symbols', 'VOO', () => fetchVoo(previous.symbols?.VOO)],
   ['symbols', 'TWD=X', () => fetchFx(previous.symbols?.['TWD=X'])],
   ['indices', 'TWII', fetchTwii],
   ['indices', 'TX_NIGHT', fetchNightSession],

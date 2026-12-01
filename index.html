@@ -26,6 +26,10 @@
     </header>
     <div class="page" id="page-dca" data-page="dca" role="tabpanel" aria-label="定期定額">
       <p class="page-intro">設定原始投入後，每月手動輸入當月投入金額並送出，依網路股價自動累積計算庫存、市值與獲利（新台幣）。</p>
+      <div id="backup-reminder" class="reminder-banner" role="status" hidden>
+        <span id="backup-reminder-text"></span>
+        <button type="button" id="backup-reminder-go" class="secondary-button">前往備份</button>
+      </div>
       <section class="panel person-picker" aria-labelledby="person-title">
         <h2 id="person-title" class="visually-hidden">投資人</h2>
         <div id="person-tabs" class="segmented person-tabs" role="group" aria-label="選擇投資人"></div>
@@ -37,7 +41,14 @@
       </section>
       <section class="panel" aria-labelledby="summary-title">
         <h2 id="summary-title">投資組合總覽</h2>
+        <p id="month-reminder" class="month-reminder" role="status" hidden></p>
         <div id="summary" class="tiles"></div>
+        <div id="goal" class="goal"></div>
+        <div id="allocation" class="allocation" hidden>
+          <div class="alloc-head"><span class="chart-title">資產配置</span><span id="alloc-total" class="hint"></span></div>
+          <div id="alloc-bar" class="alloc-bar" role="img"></div>
+          <ul id="alloc-list" class="alloc-list"></ul>
+        </div>
         <div id="family-breakdown" class="table-wrap family-breakdown" hidden><table id="family-table" class="family-table"></table></div>
         <figure class="chart-figure">
           <figcaption><span class="chart-title">資產總值與累計投入</span>
@@ -70,7 +81,9 @@
           <button type="button" id="backup-export">匯出備份</button>
           <button type="button" id="backup-import" class="secondary-button">匯入備份</button>
           <input type="file" id="backup-file" accept=".json,application/json" hidden>
+          <button type="button" id="export-csv" class="secondary-button">匯出明細（Excel）</button>
         </div>
+        <p class="hint">「匯出明細」會把目前選擇的人（選「全家」時為三個人）的買進、配息與股息再投入紀錄存成 CSV 檔，可用 Excel 或 Google 試算表開啟，方便報稅或對帳。</p>
         <p id="backup-message" class="hint" role="status" aria-live="polite"></p>
       </section>
 
@@ -115,6 +128,16 @@
           <button type="submit">加入</button>
         </form>
         <p id="mylist-message" class="hint" role="status" aria-live="polite"></p>
+        <div class="mylist-tools">
+          <label for="mylist-sort">排序</label>
+          <select id="mylist-sort">
+            <option value="custom">自訂順序</option>
+            <option value="gain">漲幅由高到低</option>
+            <option value="loss">跌幅由高到低</option>
+            <option value="code">依代號</option>
+          </select>
+          <button type="button" id="mylist-arrange" class="link-button" aria-pressed="false" hidden>調整順序</button>
+        </div>
         <div class="table-wrap"><table id="mylist-table" class="intel-table mylist-table"></table></div>
         <p class="hint">清單只存在這台裝置的瀏覽器中。價格為最近一個交易日的收盤價，每天自動更新；點股票名稱可開啟 Yahoo 看即時報價。台股含上市、上櫃股票與 ETF；美股含 S&amp;P 500 成分股與常見 ETF／熱門股；日股含日經 225 成分股與常見 ETF。美股、日股的報價網站禁止程式自動抓取，因此只提供代號與名稱，價格請點名稱到 Yahoo 查看。</p>
       </section>
@@ -191,11 +214,11 @@
     </div>
   </main>
   <nav class="tabbar" role="tablist" aria-label="頁面選項">
-    <button type="button" role="tab" data-page="dca" aria-selected="true">定期定額</button>
-    <button type="button" role="tab" data-page="market" aria-selected="false">行情</button>
-    <button type="button" role="tab" data-page="foreign" aria-selected="false">外資動向</button>
-    <button type="button" role="tab" data-page="news" aria-selected="false">新聞情緒</button>
-    <button type="button" role="tab" data-page="watch" aria-selected="false">觀察名單</button>
+    <button type="button" role="tab" data-page="dca" aria-selected="true"><svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="6" width="18" height="13" rx="2.5"/><path d="M3 10h18"/><circle cx="16.5" cy="14.5" r="1.3"/></svg><span>定期定額</span></button>
+    <button type="button" role="tab" data-page="market" aria-selected="false"><svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 17l5-5 4 3 8-8"/><path d="M15 7h5v5"/></svg><span>行情</span></button>
+    <button type="button" role="tab" data-page="foreign" aria-selected="false"><svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.2 3 14.8 0 18M12 3c-3 3.2-3 14.8 0 18"/></svg><span>外資動向</span></button>
+    <button type="button" role="tab" data-page="news" aria-selected="false"><svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 8.5h8M8 12h8M8 15.5h5"/></svg><span>新聞情緒</span></button>
+    <button type="button" role="tab" data-page="watch" aria-selected="false"><svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M2.5 12S6 6 12 6s9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6z"/><circle cx="12" cy="12" r="2.8"/></svg><span>觀察名單</span></button>
   </nav>
 
   <template id="plan-template">
