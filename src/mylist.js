@@ -11,8 +11,8 @@
     US: '輸入代號或名稱，例如 AAPL、VOO 或 蘋果',
     JP: '輸入代號或名稱，例如 7203 或 トヨタ',
   };
-  // 美股、日股報價來源禁止程式抓取，只提供代號與名稱，點名稱看 Yahoo 報價
-  const NO_PRICE = ['US', 'JP'];
+  // 美股價格來自鉅亨網（每日更新）；日股沒有允許抓取的來源，只提供代號與名稱，點名稱看 Yahoo 報價
+  const NO_PRICE = ['JP'];
   let aliases = {};
   const MAX = 50;
   const $ = selector => document.querySelector(selector);
@@ -250,7 +250,9 @@
     list.push(result.code);
     save();
     input.value = '';
-    message(`已加入 ${name}（${shown}）。${NO_PRICE.includes(quotes[result.code][1]) ? '美股、日股不顯示價格，點名稱可開啟 Yahoo 看報價。' : ''}`);
+    const q = quotes[result.code];
+    const hint = q[1] === 'JP' ? '日股不顯示價格，點名稱可開啟 Yahoo 看報價。' : q[1] === 'US' && q[2] == null ? '這檔美股目前沒有價格，點名稱可開啟 Yahoo 看報價。' : '';
+    message(`已加入 ${name}（${shown}）。${hint}`);
     render();
   });
 
@@ -265,8 +267,8 @@
       const status = $('#mylist-status');
       status.className = 'hint';
       const d = data.dates || {};
-      const parts = [['上市', d.TWSE], ['上櫃', d.TPEx]].filter(([, v]) => v).map(([k, v]) => `${k} ${v.slice(5)}`);
-      status.textContent = `台股收盤日期 ${parts.join('、') || '—'}・共 ${Object.keys(quotes).length} 檔可查詢・美股、日股只提供代號與名稱，點名稱看 Yahoo 報價`;
+      const parts = [['上市', d.TWSE], ['上櫃', d.TPEx], ['美股', d.US]].filter(([, v]) => v).map(([k, v]) => `${k} ${v.slice(5)}`);
+      status.textContent = `收盤日期 ${parts.join('、') || '—'}・共 ${Object.keys(quotes).length} 檔可查詢・美股價格來自鉅亨網；日股只提供代號與名稱，點名稱看 Yahoo 報價`;
       fillOptions();
       render();
     })

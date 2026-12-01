@@ -325,3 +325,40 @@ footer { text-align: center; margin-top: 28px; color: var(--ink); }
 .mylist-table .move-button { min-width: 40px; min-height: 36px; margin: 0 2px; font-size: .85rem; }
 .mylist-table.arranging td:nth-child(4), .mylist-table.arranging th:nth-child(4) { display: table-cell; } /* 調整順序時第 4 欄是「移除」，手機也要顯示 */
 .mylist-tools .link-button { margin-left: 4px; }
+
+/* ---------- 目標預估、配息預告、年度報表 ---------- */
+.goal-eta { color: var(--ink-2); font-size: .85rem; }
+.upcoming { margin-top: 20px; }
+.upcoming-list { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 8px; }
+.upcoming-list li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "date name amount" "date detail amount"; column-gap: 12px; align-items: center;
+  padding: 8px 12px; border: 1px solid var(--border); border-radius: 12px; }
+.upcoming-date { grid-area: date; font-weight: 700; color: var(--accent); font-variant-numeric: tabular-nums; font-size: .9rem; }
+.upcoming-name { grid-area: name; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.upcoming-detail { grid-area: detail; color: var(--ink-2); font-size: .8rem; }
+.upcoming-amount { grid-area: amount; font-variant-numeric: tabular-nums; text-align: right; }
+@media (max-width: 480px) {
+  .upcoming-list li { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "date amount" "name name" "detail detail"; }
+}
+.yearly { margin-top: 16px; }
+.yearly summary { cursor: pointer; font-weight: 700; }
+.yearly-table td.up { color: var(--up); }
+.yearly-table td.down { color: var(--down); }
+.yearly-table td:nth-child(n+2), .yearly-table th:nth-child(n+2) { text-align: right; }
+.entry-quickfill { white-space: nowrap; }
+.alloc-head { flex-wrap: wrap; }
+.alloc-head .chart-title { white-space: nowrap; }
+.upcoming-date { white-space: nowrap; }
+/* 年度報表：寬螢幕用表格，手機用卡片 */
+.yearly-cards { display: none; list-style: none; margin: 8px 0 0; padding: 0; gap: 8px; }
+.yearly-cards li { display: grid; grid-template-columns: auto 1fr; gap: 4px 8px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 12px; }
+.yearly-year { font-size: 1rem; white-space: nowrap; }
+.yearly-profit { font-weight: 800; font-variant-numeric: tabular-nums; text-align: right; }
+.yearly-profit.up { color: var(--up); }
+.yearly-profit.down { color: var(--down); }
+.yearly-cards dl { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2px 8px; margin: 0; }
+.yearly-cards dt { grid-row: 1; color: var(--ink-2); font-size: .75rem; }
+.yearly-cards dd { grid-row: 2; margin: 0; font-size: .85rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+@media (max-width: 560px) {
+  .yearly-wide { display: none; }
+  .yearly-cards { display: grid; }
+}

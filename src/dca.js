@@ -220,10 +220,18 @@ export function combineTimelines(timelines) {
  * contributions：[{ date, price }]（原始投入與每月投入）；latest：{ date, close }（最新收盤，可省略）。
  * 未計入配息與分割。
  */
-export function syntheticSeries(contributions, latest = null) {
+export function syntheticSeries(contributions, latest = null, dividends = []) {
   const map = new Map();
   for (const c of contributions) if (c.date && c.price > 0) map.set(c.date, c.price);
   if (latest?.date && latest.close > 0 && (!map.size || latest.date >= [...map.keys()].sort().at(-1))) map.set(latest.date, latest.close);
-  const dates = [...map.keys()].sort();
-  return { dates, close: dates.map(d => map.get(d)), dividends: [] };
+  let dates = [...map.keys()].sort();
+  // 除息日加入走勢（價格沿用前一個已知價格），讓配息與股息再投入記在實際的除息日
+  const cash = (dividends || []).filter(([d, v]) => d && v > 0 && dates.length && d > dates[0] && d <= dates.at(-1));
+  for (const [d] of cash) {
+    if (map.has(d)) continue;
+    const before = dates.filter(x => x < d).at(-1);
+    map.set(d, map.get(before));
+  }
+  dates = [...map.keys()].sort();
+  return { dates, close: dates.map(d => map.get(d)), dividends: cash };
 }

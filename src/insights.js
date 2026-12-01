@@ -89,3 +89,63 @@ export function transactionsCsv(rows) {
   ].map(cell).join(','));
   return `﻿${[CSV_HEAD.join(','), ...lines].join('\r\n')}\r\n`;
 }
+
+/**
+ * 每月平均投入：最近 months 個月內「每月投入」交易的成本合計 ÷ 月數
+ * （第一筆每月投入不到 months 個月前時，以實際經過的月數計，至少 1 個月）。
+ */
+export function monthlyContribution(transactions, today, months = 6) {
+  const monthly = transactions.filter(t => t.type === '每月投入' && t.costTWD > 0);
+  if (!monthly.length) return 0;
+  const monthIndex = iso => Number(iso.slice(0, 4)) * 12 + Number(iso.slice(5, 7)) - 1;
+  const now = monthIndex(today);
+  const recent = monthly.filter(t => now - monthIndex(t.date) < months);
+  if (!recent.length) return 0;
+  const first = Math.min(...monthly.map(t => monthIndex(t.date)));
+  const span = Math.max(1, Math.min(months, now - first + 1));
+  return recent.reduce((s, t) => s + t.costTWD, 0) / span;
+}
+
+/**
+ * 存錢目標預估：以目前資產、每月投入與年報酬率（逐月複利）推算達成目標需要幾個月。
+ * 已達成回傳 0；無法達成（沒有投入也沒有成長）或超過 maxMonths 回傳 null。
+ */
+export function monthsToGoal(total, goal, monthly, annualRate, maxMonths = 600) {
+  if (!(goal > 0)) return null;
+  if (total >= goal) return 0;
+  const r = Math.pow(1 + Math.max(0, annualRate || 0), 1 / 12) - 1;
+  if (!(monthly > 0) && !(r > 0 && total > 0)) return null;
+  let value = total;
+  for (let m = 1; m <= maxMonths; m += 1) {
+    value = value * (1 + r) + Math.max(0, monthly || 0);
+    if (value >= goal) return m;
+  }
+  return null;
+}
+
+/** 從 YYYY-MM 加上 n 個月。 */
+export function addMonths(month, n) {
+  const index = Number(month.slice(0, 4)) * 12 + Number(month.slice(5, 7)) - 1 + n;
+  return `${Math.floor(index / 12)}-${String(index % 12 + 1).padStart(2, '0')}`;
+}
+
+/**
+ * 年度報表：依每月資產走勢（combineTimelines 的結果）與配息交易，計算每年的投入、領息、年底資產與損益。
+ * 報酬率以簡易法估算：當年損益 ÷（年初資產＋當年投入的一半）。
+ */
+export function yearlyReport(points, dividendTxs = []) {
+  const yearEnd = new Map();
+  for (const p of points) yearEnd.set(p.date.slice(0, 4), p);
+  const dividends = new Map();
+  for (const t of dividendTxs) dividends.set(t.date.slice(0, 4), (dividends.get(t.date.slice(0, 4)) || 0) + t.amountTWD);
+  let prev = { investedTWD: 0, totalTWD: 0 };
+  return [...yearEnd.keys()].sort().map(year => {
+    const end = yearEnd.get(year);
+    const invested = end.investedTWD - prev.investedTWD;
+    const profit = end.totalTWD - prev.totalTWD - invested;
+    const base = prev.totalTWD + invested / 2;
+    const row = { year, invested, dividends: dividends.get(year) || 0, endTotal: end.totalTWD, endInvested: end.investedTWD, profit, returnRate: base > 0 ? profit / base : 0, asOf: end.date };
+    prev = end;
+    return row;
+  });
+}

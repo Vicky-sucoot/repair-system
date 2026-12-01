@@ -173,3 +173,22 @@ test('自訂台股：以投入成交價與最新收盤價計算', async () => {
   assert.deepEqual(syntheticSeries([{ date: '2026-11-18', price: 90 }], { date: '2026-11-17', close: 80 }).close, [90]);
   assert.throws(() => simulate({ ...plan, symbol: 'XYZ' }, series), /不支援/);
 });
+
+test('自訂台股：配息記在除息日，持股與再投入正確', async () => {
+  const { syntheticSeries } = await import('../src/dca.js');
+  const dividends = [['2026-06-11', 6], ['2026-09-16', 7], ['2026-12-15', 8]]; // 第一筆在投入前、最後一筆在最新收盤後，都不計
+  const series = syntheticSeries([{ date: '2026-09-01', price: 1000 }, { date: '2026-10-01', price: 1100 }], { date: '2026-11-17', close: 1200 }, dividends);
+  assert.deepEqual(series.dates, ['2026-09-01', '2026-09-16', '2026-10-01', '2026-11-17']);
+  assert.deepEqual(series.close, [1000, 1000, 1100, 1200]); // 除息日沿用前一個已知價格
+  assert.deepEqual(series.dividends, [['2026-09-16', 7]]);
+  const asset = { short: '2330', name: '台積電', currency: 'TWD', market: 'TW' };
+  const plan = { symbol: '2330', startDate: '2026-09-01', initial: 100000, initialPrice: 1000, feeRate: 0, minFee: 0, wholeShares: true,
+    reinvest: false, dividendTax: 0, entries: [{ id: 'a', date: '2026-10-01', amount: 11000, price: 1100 }] };
+  const r = simulate(plan, series, null, asset);
+  assert.equal(r.dividendsTWD, 700); // 除息日只持有原始投入的 100 股
+  const tx = r.transactions.find(t => t.type === '配息');
+  assert.equal(tx.date, '2026-09-16');
+  assert.equal(r.totalTWD, 110 * 1200 + 700);
+  const re = simulate({ ...plan, reinvest: true }, series, null, asset);
+  assert.equal(re.transactions.find(t => t.type === '股息再投入').date, '2026-09-16');
+});
