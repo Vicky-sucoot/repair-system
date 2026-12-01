@@ -1,0 +1,23 @@
+name: probe stock dividends
+on:
+  push:
+    branches: [claude/affectionate-volta-na1we6]
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          UA='Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130 Safari/537.36'
+          curl -sS -m 30 -A "$UA" "https://www.twse.com.tw/rwd/zh/exRight/TWT49U?startDate=20250101&endDate=20251231&response=json" > t.json
+          python3 - <<'PY'
+          import json
+          d = json.load(open('t.json'))
+          f = d['fields']; print(f)
+          rows = [r for r in d['data'] if r[6].strip() in ('權', '權息')]
+          print('權/權息 rows', len(rows))
+          for r in rows[:8]: print(r[:12])
+          PY
+          R=$(python3 -c "import json;d=json.load(open('t.json'));r=[r for r in d['data'] if r[6].strip()=='權息'][0];print(r[11])")
+          echo "detail key $R"; C=${R%%,*}; D=${R##*,}
+          for u in "https://www.twse.com.tw/rwd/zh/exRight/TWT49UDetail?STK_NO=$C&T1=$D&response=json" "https://www.twse.com.tw/exchangeReport/TWT49UDetail?STK_NO=$C&T1=$D&response=json"; do echo "=== $u"; curl -sS -m 30 -A "$UA" "$u" | head -c 1500; echo; done
+          echo "=== openapi TWT48U"; curl -sS -m 30 -A "$UA" "https://openapi.twse.com.tw/v1/exchangeReport/TWT48U_ALL" | head -c 800; echo
