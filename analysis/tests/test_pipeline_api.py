@@ -46,6 +46,7 @@ def setup(monkeypatch, tmp_path):
     from analysis.crawlers import global_quotes
     monkeypatch.setattr(global_quotes, "fetch_all", lambda: [
         {"code": "AAPL", "name": "Apple Inc.", "market": "US", "alias": "蘋果"}])
+    monkeypatch.setattr(global_quotes, "add_us_prices", lambda items: [it.update(close=354.0, change=-4.54, date="2026-11-16") for it in items].__len__())
     monkeypatch.setattr(pipeline, "now_tw", lambda: pipeline.datetime(2026, 11, 17, 18, 0, tzinfo=pipeline.TW))
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     return tmp_path / "market.db"
@@ -62,8 +63,8 @@ def test_pipeline_collects_trading_days_and_exports(monkeypatch, tmp_path):
     assert f["big_buys"][0]["code"] == "2330" and f["big_buys"][0]["net_value"] == 1_000_000_000
     q = json.loads((tmp_path / "quotes.json").read_text(encoding="utf-8"))
     assert q["quotes"]["2330"] == ["台積電", "TWSE", 1000.0, None] and report["quotes"] == 3
-    assert q["quotes"]["AAPL"] == ["Apple Inc.", "US", None, None] and q["aliases"] == {"AAPL": "蘋果"}
-    assert q["dates"] == {}
+    assert q["quotes"]["AAPL"] == ["Apple Inc.", "US", 354.0, -4.54] and q["aliases"] == {"AAPL": "蘋果"}
+    assert q["dates"] == {"US": "2026-11-16"}  # 台股測試資料沒有日期
     t = json.loads((tmp_path / "trust.json").read_text(encoding="utf-8"))
     assert t["date"] == "2026-11-17" and t["streaks"][0]["code"] == "2317" and t["streaks"][0]["streak_days"] == 3
     assert t["big_trade_value"] == 1e8 and report["trust_date"] == "2026-11-17"

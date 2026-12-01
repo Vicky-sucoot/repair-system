@@ -89,7 +89,7 @@ def export_quotes(path: Path, stock_list: list[dict], global_list: list[dict] | 
     """
     網站自選清單用的資料：{代號: [名稱, 市場, 收盤價, 漲跌]}，格式精簡以縮小檔案。
     市場：TWSE 上市、TPEx 上櫃（含最新收盤價，兩市場日期可能不同，分別記錄）；
-    US 美股、JP 日股只有代號與名稱，價格為 null（報價來源禁止程式抓取，網頁改連到 Yahoo 頁面）。
+    US 美股含鉅亨網最新收盤價（抓不到的為 null）；JP 日股只有代號與名稱，價格為 null（網頁改連到 Yahoo 頁面）。
     某市場這次沒抓到時，沿用上一版檔案中的資料。
     """
     previous = {}
@@ -113,7 +113,7 @@ def export_quotes(path: Path, stock_list: list[dict], global_list: list[dict] | 
                 dates[market] = previous["dates"][market]
             aliases.update({c: a for c, a in (previous.get("aliases") or {}).items() if c in old})
     export_json(path, {"updatedAt": now_tw().isoformat(timespec="seconds"), "dates": dates,
-                       "source": "臺灣證券交易所、證券櫃檯買賣中心；美股、日股代號來自維基百科 S&P 500 與日經 225 成分股",
+                       "source": "臺灣證券交易所、證券櫃檯買賣中心、鉅亨網（美股）；美股、日股代號來自維基百科 S&P 500 與日經 225 成分股",
                        "quotes": quotes, "aliases": aliases})
 
 
@@ -131,6 +131,10 @@ def run(days: int = HISTORY_DAYS, *, skip_foreign: bool = False, skip_news: bool
         db.upsert_stocks(conn, stock_list)
     try:
         global_list = global_quotes.fetch_all()
+        try:
+            print(f"美股報價：{global_quotes.add_us_prices(global_list)} 檔")
+        except Exception as error:  # 報價失敗時仍保留代號清單
+            report["errors"].append(f"美股報價：{error}")
     except Exception as error:  # 美日股失敗不影響台股與其他流程
         global_list = []
         report["errors"].append(f"美股、日股代號清單下載失敗：{error}")

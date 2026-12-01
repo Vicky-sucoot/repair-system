@@ -54,3 +54,37 @@ def test_export_quotes_without_global_prices_and_fallback(tmp_path):
     assert q["quotes"]["AAPL"] == ["Apple Inc.", "US", None, None]
     assert q["quotes"]["2330"] == ["台積電", "TWSE", 2215.0, -135.0]
     assert q["dates"] == {"TWSE": "2026-11-16"} and q["aliases"] == {"AAPL": "蘋果"}
+
+
+def test_parse_cnyes_quotes_and_add_us_prices(monkeypatch):
+    # 取自鉅亨網實際回應節錄（欄位 6 最新價、11 漲跌、200007 報價時間）
+    payload = {"statusCode": 200, "data": [
+        {"0": "USS:AAPL:STOCK", "6": 354.0, "11": -4.54, "200007": 1796072401, "200009": "蘋果"},
+        {"0": "USS:BRK.B:STOCK", "6": 574.12, "11": -6.67, "200007": 1796072404},
+        {"0": "USS:BAD:STOCK", "6": None},
+        {"0": "GI:SOX:INDEX", "6": 9610.6},
+    ]}
+    quotes = global_quotes.parse_cnyes_quotes(payload)
+    assert quotes == {"AAPL": {"close": 354.0, "change": -4.54, "date": "2026-11-30"},
+                      "BRK-B": {"close": 574.12, "change": -6.67, "date": "2026-11-30"}}
+    assert global_quotes.cnyes_symbol("BRK-B") == "USS:BRK.B:STOCK"
+
+    calls = []
+
+    class Resp:
+        def json(self):
+            return payload
+
+    def fake_get(url, **kwargs):
+        calls.append(url)
+        if "MSFT" in url:
+            raise RuntimeError("timeout")
+        return Resp()
+
+    monkeypatch.setattr(global_quotes.http, "get", fake_get)
+    monkeypatch.setattr(global_quotes, "CNYES_BATCH", 2)
+    items = [{"code": "AAPL", "market": "US"}, {"code": "BRK-B", "market": "US"}, {"code": "MSFT", "market": "US"},
+             {"code": "7203.T", "market": "JP"}]
+    assert global_quotes.add_us_prices(items) == 2
+    assert len(calls) == 2 and "USS:AAPL:STOCK,USS:BRK.B:STOCK" in calls[0]
+    assert items[0]["close"] == 354.0 and "close" not in items[2] and "close" not in items[3]

@@ -1,4 +1,4 @@
-name: probe quotes and dividends
+name: probe dividends and us prices
 on:
   push:
     branches: [claude/affectionate-volta-na1we6]
@@ -6,12 +6,30 @@ jobs:
   probe:
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: node --test && time node scripts/fetch-prices.mjs
       - run: |
-          UA='Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130 Safari/537.36'
-          Q=https://ws.api.cnyes.com/ws/api/v1/quote/quotes
-          echo "=== batch US"; curl -sS -m 20 -A "$UA" "$Q/USS:AAPL:STOCK,USS:MSFT:STOCK,USS:BRK.B:STOCK,USS:BRK-B:STOCK" | python3 -c "import json,sys;d=json.load(sys.stdin);print(d.get('statusCode'),d.get('message'));[print(x.get('0'),x.get('6'),x.get('11'),x.get('56'),x.get('200007'),x.get('200009')) for x in (d.get('data') or [])]"
-          for s in JPS:7203:STOCK JP:7203:STOCK TSE:7203:STOCK JPX:7203:STOCK TYO:7203:STOCK JPS:7203.T:STOCK; do echo "=== $s"; curl -sS -m 20 -A "$UA" "$Q/$s" | head -c 300; echo; done
-          echo "=== 50 symbols"; S=$(python3 -c "print(','.join('USS:%s:STOCK'%c for c in 'AAPL MSFT NVDA AMZN GOOGL META TSLA JPM V MA UNH HD PG XOM JNJ COST ABBV WMT BAC KO PEP MRK ORCL CVX AMD CRM NFLX ADBE TMO LIN MCD CSCO ACN ABT WFC DHR TXN INTU QCOM PM AMGN IBM GE CAT NOW ISRG SPGI GS HON'.split()))"); curl -sS -m 30 -A "$UA" "$Q/$S" | python3 -c "import json,sys;d=json.load(sys.stdin);print(d.get('statusCode'),len(d.get('data') or []))"
-          echo "=== TWT49U year all"; curl -sS -m 30 -A "$UA" "https://www.twse.com.tw/rwd/zh/exRight/TWT49U?startDate=20250101&endDate=20251231&response=json" | python3 -c "import json,sys;d=json.load(sys.stdin);print(d.get('stat'),d.get('fields'),len(d.get('data') or []));print((d.get('data') or [])[:2])"
-          for u in "https://www.tpex.org.tw/www/zh-tw/bulletin/exDailyQ?startDate=2025/01/01&endDate=2025/12/31&response=json" "https://www.tpex.org.tw/www/zh-tw/afterTrading/exDailyQ?startDate=2025/01/01&endDate=2025/12/31&response=json" "https://www.tpex.org.tw/web/stock/exright/dailyquo/exDailyQ_result.php?l=zh-tw&d=114/01/01&ed=114/12/31"; do echo "=== $u"; curl -sS -m 30 -A "$UA" "$u" | head -c 700; echo; done
-          echo "=== tpex robots"; curl -sS -m 20 -A "$UA" https://www.tpex.org.tw/robots.txt | head -20
+          ls -la data/dividends.json
+          node -e "
+          const d = require('./data/dividends.json').dividends;
+          console.log('codes', Object.keys(d).length, 'rows', Object.values(d).reduce((s, l) => s + l.length, 0));
+          for (const c of ['2330', '2454', '0056', '00878', '6488', '8069', '2603', '0050']) console.log(c, JSON.stringify((d[c] || []).slice(-4)));
+          "
+      - run: |
+          time python -c "
+          from analysis.crawlers import global_quotes as g
+          items = g.fetch_all()
+          n = g.add_us_prices(items)
+          us = [i for i in items if i['market'] == 'US']
+          print('US', len(us), 'priced', n)
+          print([ (i['code'], i.get('close'), i.get('change'), i.get('date')) for i in us if i['code'] in ('AAPL','BRK-B','VOO','QQQ','TSM','SPY')])
+          print('missing', [i['code'] for i in us if not i.get('close')][:40])
+          "

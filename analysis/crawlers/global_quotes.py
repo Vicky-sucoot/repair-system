@@ -1,6 +1,7 @@
-"""美股、日股代號清單（網站自選清單用，不含價格）。
+"""美股、日股代號清單與美股收盤價（網站自選清單用）。
 
-Yahoo Finance、Stooq 等報價來源的 robots.txt 都禁止程式自動抓取，因此美股、日股只提供代號與名稱，
+Yahoo Finance、Stooq 等報價來源的 robots.txt 都禁止程式自動抓取。美股收盤價改用鉅亨網行情 API
+（ws.api.cnyes.com，沒有 robots.txt 限制，一次可查多檔）；鉅亨網沒有日股，日股仍只提供代號與名稱，
 使用者點名稱開啟 Yahoo 頁面查看報價。代號清單來源（皆允許程式讀取）：
 - 美股：S&P 500 成分股（維基百科）＋常見 ETF 與非 S&P 500 熱門股（固定清單）。
 - 日股：日經 225 成分股（日經官方成分股頁，日文名稱）＋常見日股 ETF（固定清單）。
@@ -8,6 +9,8 @@ Yahoo Finance、Stooq 等報價來源的 robots.txt 都禁止程式自動抓取�
 from __future__ import annotations
 
 import io
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from .. import http
 
@@ -82,6 +85,48 @@ def parse_nikkei(html: str) -> list[dict]:
                 if code and code.lower() != "nan":
                     out.append({"code": f"{code}.T", "name": str(r["銘柄名"]).strip(), "market": "JP"})
     return out
+
+
+CNYES_QUOTES_URL = "https://ws.api.cnyes.com/ws/api/v1/quote/quotes/"
+CNYES_BATCH = 50  # 一次查詢的檔數
+
+
+def cnyes_symbol(code: str) -> str:
+    """美股代號 → 鉅亨網代號（BRK-B → USS:BRK.B:STOCK）。"""
+    return f"USS:{code.replace('-', '.')}:STOCK"
+
+
+def parse_cnyes_quotes(payload: dict) -> dict[str, dict]:
+    """鉅亨網報價 → {美股代號: {close, change, date}}；欄位 6 為最新價、11 為漲跌、200007 為報價時間（秒）。"""
+    out: dict[str, dict] = {}
+    for item in (payload or {}).get("data") or []:
+        symbol = str(item.get("0") or "")
+        parts = symbol.split(":")
+        close, change, ts = item.get("6"), item.get("11"), item.get("200007")
+        if len(parts) != 3 or parts[0] != "USS" or not isinstance(close, (int, float)) or close <= 0:
+            continue
+        date = datetime.fromtimestamp(ts, ZoneInfo("America/New_York")).date().isoformat() if isinstance(ts, (int, float)) else None
+        out[parts[1].replace(".", "-")] = {"close": round(float(close), 4),
+                                           "change": round(float(change), 4) if isinstance(change, (int, float)) else None,
+                                           "date": date}
+    return out
+
+
+def add_us_prices(items: list[dict]) -> int:
+    """替清單中的美股補上鉅亨網最新收盤價（就地修改），回傳補到的檔數；單批失敗時略過該批。"""
+    codes = [it["code"] for it in items if it.get("market") == "US"]
+    prices: dict[str, dict] = {}
+    for i in range(0, len(codes), CNYES_BATCH):
+        batch = codes[i:i + CNYES_BATCH]
+        try:
+            resp = http.get(CNYES_QUOTES_URL + ",".join(cnyes_symbol(c) for c in batch), min_interval=1.5)
+            prices.update(parse_cnyes_quotes(resp.json()))
+        except Exception as error:
+            print(f"美股報價下載失敗（{batch[0]} 起 {len(batch)} 檔）：{error}")
+    for it in items:
+        if it.get("market") == "US" and it["code"] in prices:
+            it.update(prices[it["code"]])
+    return sum(1 for it in items if it.get("market") == "US" and it.get("close"))
 
 
 def fetch_all() -> list[dict]:
